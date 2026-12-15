@@ -62,14 +62,39 @@ def _term_matches(term: str, packet: Packet) -> bool:
             raise FilterError("Port must be between 0 and 65535.")
         return port in (meta["sport"], meta["dport"])
 
-    match = re.fullmatch(r"host\s+([^\s()]+)", token)
+
+    match = re.fullmatch(r"(host|src|dst|net)\s+([^\s()]+)", token)
     if match:
-        address = match.group(1)
+        kind, value = match.groups()
+
+        if kind == "net":
+            try:
+                network = ipaddress.ip_network(value, strict=False)
+            except ValueError as exc:
+                raise FilterError(f"Invalid IP network: {value}") from exc
+
+            for endpoint in (meta["src"], meta["dst"]):
+                if not endpoint:
+                    continue
+                try:
+                    if ipaddress.ip_address(endpoint) in network:
+                        return True
+                except ValueError:
+                    continue
+            return False
+
         try:
-            address = str(ipaddress.ip_address(address))
+            address = str(ipaddress.ip_address(value))
         except ValueError as exc:
-            raise FilterError(f"Invalid IP address: {address}") from exc
+            raise FilterError(f"Invalid IP address: {value}") from exc
+
+        if kind == "src":
+            return address == meta["src"]
+        if kind == "dst":
+            return address == meta["dst"]
+
         return address == meta["src"] or address == meta["dst"]
+
 
     raise FilterError(f"Unsupported filter term: {term}")
 
@@ -149,7 +174,7 @@ class _Parser:
 
         # Terms such as 'port 443' and 'host 192.0.2.1' use two tokens.
         self._take()
-        if token.lower() in {"port", "host"}:
+        if token.lower() in {"port", "host", "src", "dst", "net"}:
             value = self._peek()
             if value is None or value.lower() in _KEYWORDS or value in {"(", ")"}:
                 raise FilterError(f"Expected a value after '{token}'.")
@@ -162,7 +187,8 @@ class _Parser:
 def matches_filter(packet: Packet, expression: str) -> bool:
     """Evaluate filters with parentheses and AND-before-OR precedence.
 
-    Supported terms: tcp, udp, dns, http, ip, port N, host IP.
+    Supported terms: tcp, udp, dns, http, ip, port N, host IP,
+    src IP, dst IP, and net CIDR.
     """
     if not expression.strip():
         return True

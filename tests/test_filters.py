@@ -1,5 +1,6 @@
 from scapy.layers.dns import DNS, DNSQR
 from scapy.layers.inet import IP, TCP, UDP
+from scapy.layers.inet6 import IPv6
 from scapy.packet import Raw
 import pytest
 
@@ -77,3 +78,39 @@ def test_malformed_filter_is_rejected(expression):
 
     with pytest.raises(FilterError):
         matches_filter(packet, expression)
+
+def test_source_ip_filter():
+    packet = IP(src="192.168.1.10", dst="192.168.1.20") / TCP(dport=443)
+
+    assert matches_filter(packet, "src 192.168.1.10")
+    assert not matches_filter(packet, "src 192.168.1.20")
+
+
+def test_destination_ip_filter():
+    packet = IP(src="192.168.1.10", dst="192.168.1.20") / TCP(dport=443)
+
+    assert matches_filter(packet, "dst 192.168.1.20")
+    assert not matches_filter(packet, "dst 192.168.1.10")
+
+
+def test_ipv4_subnet_filter():
+    packet = IP(src="192.168.1.10", dst="203.0.113.5") / TCP(dport=443)
+
+    assert matches_filter(packet, "net 192.168.1.0/24")
+    assert not matches_filter(packet, "net 10.0.0.0/8")
+
+
+def test_ipv6_address_and_subnet_filters():
+    packet = IPv6(src="2001:db8::10", dst="2001:db8:1::20") / TCP(dport=443)
+
+    assert matches_filter(packet, "src 2001:db8::10")
+    assert matches_filter(packet, "dst 2001:db8:1::20")
+    assert matches_filter(packet, "net 2001:db8::/32")
+    assert not matches_filter(packet, "net 2001:dead::/32")
+
+
+def test_invalid_subnet_filter():
+    packet = IP(src="192.168.1.10", dst="192.168.1.20") / TCP()
+
+    with pytest.raises(FilterError):
+        matches_filter(packet, "net not-a-network")
