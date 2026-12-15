@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "oj-packetscope"
+version = "0.1.0"
+description = "Desktop packet analysis and network forensics for authorized traffic"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["scapy>=2.5", "PySide6>=6.6"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+packetscope = "packetscope.app:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
