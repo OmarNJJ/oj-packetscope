@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import sys
+import time
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
+    QComboBox,
     QFileDialog,
     QHBoxLayout,
     QLabel,
@@ -35,7 +39,9 @@ from .analysis import (
     packet_summary,
     payload_preview,
 )
+from .anomaly import TrafficAnomalyDetector
 from .capture import load_capture
+from .live_capture import LiveCaptureWorker, available_interfaces
 from .filters import FilterError, matches_filter
 
 
@@ -43,11 +49,31 @@ class PacketScopeWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("O J PacketScope")
+        icon_path = Path(__file__).parent / "assets" / "packetscope.svg"
+        self.setWindowIcon(QIcon(str(icon_path)))
         self.resize(1180, 760)
 
         self.packets: list[Packet] = []
         self.visible_indices: list[int] = []
         self.storyline_events: list[dict] = []
+        self.live_worker: LiveCaptureWorker | None = None
+        self.live_mode = False
+        self.live_packets_seen = 0
+        self.max_live_packets = 100_000
+        self._stats_interval_packets = 0
+        self._stats_interval_bytes = 0
+        self._stats_interval_started = time.monotonic()
+        self._protocol_counts = Counter()
+        self.anomaly_detector = TrafficAnomalyDetector()
+        self.anomaly_alerts: list[dict] = []
+
+        self.live_timer = QTimer(self)
+        self.live_timer.setInterval(100)
+        self.live_timer.timeout.connect(self.drain_live_packets)
+
+        self.stats_timer = QTimer(self)
+        self.stats_timer.setInterval(1000)
+        self.stats_timer.timeout.connect(self.update_live_stats)
 
         root = QWidget()
         layout = QVBoxLayout(root)
@@ -58,6 +84,25 @@ class PacketScopeWindow(QMainWindow):
         self.open_button = QPushButton("Open PCAP / PCAPNG")
         self.open_button.clicked.connect(self.open_capture)
         top.addWidget(self.open_button)
+
+        top.addWidget(QLabel("Interface"))
+        self.interface_combo = QComboBox()
+        self.refresh_interfaces()
+        top.addWidget(self.interface_combo)
+
+        self.bpf_input = QLineEdit()
+        self.bpf_input.setPlaceholderText("BPF capture filter (optional)")
+        self.bpf_input.setMaximumWidth(210)
+        top.addWidget(self.bpf_input)
+
+        self.start_live_button = QPushButton("Start Live")
+        self.start_live_button.clicked.connect(self.start_live_capture)
+        top.addWidget(self.start_live_button)
+
+        self.stop_live_button = QPushButton("Stop")
+        self.stop_live_button.clicked.connect(self.stop_live_capture)
+        self.stop_live_button.setEnabled(False)
+        top.addWidget(self.stop_live_button)
 
         top.addWidget(QLabel("Display filter"))
 
@@ -81,6 +126,15 @@ class PacketScopeWindow(QMainWindow):
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
         layout.addWidget(self.status)
+
+        self.stats_label = QLabel(
+            "Live stats | Packets/sec: 0 | Throughput: 0 B/s | "
+            "Protocols: — | Queue drops: 0"
+        )
+        self.stats_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        layout.addWidget(self.stats_label)
 
         # Main tabs
         self.tabs = QTabWidget()
@@ -190,6 +244,38 @@ class PacketScopeWindow(QMainWindow):
 
         self.tabs.addTab(storyline_tab, "Network Storyline")
 
+        # Anomalies tab
+        anomalies_tab = QWidget()
+        anomalies_layout = QVBoxLayout(anomalies_tab)
+        anomalies_layout.addWidget(QLabel(
+            "Heuristic indicators of unusual traffic. Alerts are not "
+            "proof of malicious activity."
+        ))
+
+        self.anomaly_table = QTableWidget(0, 6)
+        self.anomaly_table.setHorizontalHeaderLabels([
+            "Time",
+            "Alert",
+            "Severity",
+            "Observed",
+            "Threshold",
+            "Evidence packet",
+        ])
+        self.anomaly_table.setSelectionBehavior(
+            QTableWidget.SelectionBehavior.SelectRows
+        )
+        self.anomaly_table.setSelectionMode(
+            QTableWidget.SelectionMode.SingleSelection
+        )
+        self.anomaly_table.setEditTriggers(
+            QTableWidget.EditTrigger.NoEditTriggers
+        )
+        self.anomaly_table.setAlternatingRowColors(True)
+        self.anomaly_table.horizontalHeader().setStretchLastSection(True)
+        anomalies_layout.addWidget(self.anomaly_table)
+
+        self.tabs.addTab(anomalies_tab, "Anomalies")
+
         # Application styling
         self.setStyleSheet("""
             QMainWindow {
@@ -237,6 +323,292 @@ class PacketScopeWindow(QMainWindow):
         """)
 
         self.setCentralWidget(root)
+
+    def refresh_interfaces(self):
+        """Refresh the available network interface list."""
+        current = self.interface_combo.currentText()
+        self.interface_combo.clear()
+
+        try:
+            interfaces = available_interfaces()
+        except Exception as exc:
+            self.status.setText(f"Could not list interfaces: {exc}")
+            return
+
+        self.interface_combo.addItems(interfaces)
+        if current:
+            index = self.interface_combo.findText(current)
+            if index >= 0:
+                self.interface_combo.setCurrentIndex(index)
+
+    def start_live_capture(self):
+        """Start live capture without blocking the GUI."""
+        if self.live_worker is not None and self.live_worker.isRunning():
+            return
+
+        interface = self.interface_combo.currentText().strip()
+        if not interface:
+            QMessageBox.warning(
+                self, "No interface", "Select a network interface first."
+            )
+            return
+
+        # Start a new capture session without changing offline PCAP loading.
+        self.packets = []
+        self.visible_indices = []
+        self.storyline_events = []
+        self.live_packets_seen = 0
+        self._stats_interval_packets = 0
+        self._stats_interval_bytes = 0
+        self._stats_interval_started = time.monotonic()
+        self._protocol_counts.clear()
+        self.anomaly_detector.reset()
+        self.anomaly_alerts.clear()
+        self.anomaly_table.setRowCount(0)
+        self.stats_label.setText(
+            "Live stats | Packets/sec: 0 | Throughput: 0 B/s | "
+            "Protocols: — | Queue drops: 0"
+        )
+        self.live_mode = True
+        self.filter_input.clear()
+        self.table.setRowCount(0)
+        self.storyline_table.setRowCount(0)
+        self.details.clear()
+
+        self.live_worker = LiveCaptureWorker(
+            interface=interface,
+            bpf_filter=self.bpf_input.text(),
+            parent=self,
+        )
+        self.live_worker.capture_started.connect(
+            lambda: self.status.setText(
+                f"Live capture running on {interface}"
+            )
+        )
+        self.live_worker.capture_error.connect(self.on_live_capture_error)
+        self.live_worker.capture_stopped.connect(
+            self.on_live_capture_stopped
+        )
+        self.live_worker.finished.connect(self.on_live_thread_finished)
+
+        self.start_live_button.setEnabled(False)
+        self.stop_live_button.setEnabled(True)
+        self.open_button.setEnabled(False)
+        self.interface_combo.setEnabled(False)
+        self.bpf_input.setEnabled(False)
+
+        self.live_timer.start()
+        self.stats_timer.start()
+        self.status.setText(f"Starting live capture on {interface}...")
+        self.live_worker.start()
+
+    def stop_live_capture(self):
+        """Ask the live worker to stop."""
+        if self.live_worker is not None and self.live_worker.isRunning():
+            self.stop_live_button.setEnabled(False)
+            self.status.setText("Stopping live capture...")
+            self.live_worker.stop_capture()
+
+    def on_live_capture_error(self, message: str):
+        self.status.setText(message)
+
+    def drain_live_packets(self):
+        """Process a bounded batch of queued packets on the GUI thread."""
+        worker = self.live_worker
+        if worker is None:
+            return
+
+        batch = worker.drain_packets(1000)
+        if not batch:
+            return
+
+        expression = self.filter_input.text().strip()
+        added_rows = 0
+
+        for packet in batch:
+            if len(self.packets) >= self.max_live_packets:
+                self.status.setText(
+                    f"History limit reached ({self.max_live_packets:,}); "
+                    "stopping capture."
+                )
+                worker.stop_capture()
+                break
+
+            index = len(self.packets)
+            self.packets.append(packet)
+            self.live_packets_seen += 1
+            packet_size = len(bytes(packet))
+            self._stats_interval_packets += 1
+            self._stats_interval_bytes += packet_size
+
+            if packet.haslayer("DNS"):
+                protocol = "DNS"
+            elif packet.haslayer("TCP"):
+                protocol = "TCP"
+            elif packet.haslayer("UDP"):
+                protocol = "UDP"
+            elif packet.haslayer("ICMP") or packet.haslayer("ICMPv6"):
+                protocol = "ICMP"
+            elif packet.haslayer("ARP"):
+                protocol = "ARP"
+            elif packet.haslayer("IPv6"):
+                protocol = "IPv6"
+            elif packet.haslayer("IP"):
+                protocol = "IPv4"
+            else:
+                protocol = "Other"
+            self._protocol_counts[protocol] += 1
+
+            # Analyze every captured packet, regardless of display filter.
+            alerts = self.anomaly_detector.update(packet)
+
+            for alert in alerts:
+                self._add_anomaly_alert(alert, index + 1)
+
+            if expression:
+                try:
+                    if not matches_filter(packet, expression):
+                        continue
+                except Exception as exc:
+                    self.status.setText(f"Display filter error: {exc}")
+                    continue
+
+            self.visible_indices.append(index)
+            row_data = packet_summary(packet, index)
+            row = self.table.rowCount()
+            self.table.insertRow(row)
+
+            values = [
+                row_data["number"],
+                row_data["time"],
+                row_data["source"],
+                row_data["destination"],
+                row_data["protocol"],
+                row_data["length"],
+                row_data["info"],
+            ]
+
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(str(value))
+                if column == 0:
+                    item.setTextAlignment(
+                        Qt.AlignmentFlag.AlignRight
+                        | Qt.AlignmentFlag.AlignVCenter
+                    )
+                self.table.setItem(row, column, item)
+
+            added_rows += 1
+
+        if added_rows:
+            self.table.resizeColumnsToContents()
+
+        self.status.setText(
+            f"Live capture | Received: {self.live_packets_seen:,} | "
+            f"Stored: {len(self.packets):,} | "
+            f"Displayed: {len(self.visible_indices):,} | "
+            f"Queue drops: {worker.dropped_packets:,}"
+        )
+
+    def _add_anomaly_alert(self, alert, packet_number: int):
+        """Add a heuristic alert and its evidence packet to the table."""
+        timestamp = datetime.now().astimezone().strftime("%H:%M:%S")
+        record = {
+            "time": timestamp,
+            "kind": alert.kind,
+            "severity": alert.severity,
+            "observed": alert.observed,
+            "threshold": alert.threshold,
+            "packet_number": packet_number,
+            "message": alert.message,
+        }
+        self.anomaly_alerts.append(record)
+
+        row = self.anomaly_table.rowCount()
+        self.anomaly_table.insertRow(row)
+        values = [
+            record["time"],
+            record["kind"].replace("_", " ").title(),
+            record["severity"].title(),
+            record["observed"],
+            record["threshold"],
+            record["packet_number"],
+        ]
+
+        for column, value in enumerate(values):
+            item = QTableWidgetItem(str(value))
+            item.setToolTip(record["message"])
+            self.anomaly_table.setItem(row, column, item)
+
+        self.anomaly_table.scrollToBottom()
+
+    def update_live_stats(self):
+        """Update the live capture statistics display."""
+        now = time.monotonic()
+        elapsed = max(now - self._stats_interval_started, 0.001)
+        packets_per_second = self._stats_interval_packets / elapsed
+        bytes_per_second = self._stats_interval_bytes / elapsed
+
+        protocol_text = ", ".join(
+            f"{name}: {count}"
+            for name, count in self._protocol_counts.most_common(6)
+        ) or "—"
+
+        worker = self.live_worker
+        queue_drops = worker.dropped_packets if worker is not None else 0
+
+        self.stats_label.setText(
+            f"Live stats | Packets/sec: {packets_per_second:.1f} | "
+            f"Throughput: {bytes_per_second / 1024:.1f} KiB/s | "
+            f"Protocols: {protocol_text} | Queue drops: {queue_drops:,}"
+        )
+
+        self._stats_interval_packets = 0
+        self._stats_interval_bytes = 0
+        self._stats_interval_started = now
+
+    def on_live_capture_stopped(self):
+        """Drain packets after sniffing ends and rebuild the storyline."""
+        self.drain_live_packets()
+        self.live_timer.stop()
+        self.stats_timer.stop()
+        self.update_live_stats()
+        self.storyline_events = build_network_storyline(self.packets)
+        self.populate_storyline()
+        self.status.setText(
+            f"Capture stopped | Stored {len(self.packets):,} packets"
+        )
+
+    def on_live_thread_finished(self):
+        """Re-enable controls after the worker has fully exited."""
+        self.drain_live_packets()
+        self.live_timer.stop()
+        self.stats_timer.stop()
+        self.update_live_stats()
+
+        self.start_live_button.setEnabled(True)
+        self.stop_live_button.setEnabled(False)
+        self.open_button.setEnabled(True)
+        self.interface_combo.setEnabled(True)
+        self.bpf_input.setEnabled(True)
+
+        if self.live_mode:
+            self.storyline_events = build_network_storyline(self.packets)
+            self.populate_storyline()
+            self.status.setText(
+                f"Live capture finished | Stored {len(self.packets):,} "
+                f"packets"
+            )
+
+    def closeEvent(self, event):
+        """Do not destroy the window while the capture thread is running."""
+        worker = self.live_worker
+        if worker is not None and worker.isRunning():
+            worker.stop_capture()
+            self.status.setText("Waiting for live capture to stop...")
+            if not worker.wait(3000):
+                event.ignore()
+                return
+        event.accept()
 
     def open_capture(self):
         filename, _ = QFileDialog.getOpenFileName(

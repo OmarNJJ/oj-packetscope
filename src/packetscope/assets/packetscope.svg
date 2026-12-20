@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#102f68"/>
+      <stop offset="1" stop-color="#030b20"/>
+    </linearGradient>
+    <linearGradient id="lens" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1679d8"/>
+      <stop offset="1" stop-color="#061a43"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="42"
+        fill="url(#bg)" stroke="#268cff" stroke-width="4"/>
+  <g fill="none" stroke="#00d9ff" stroke-width="2" opacity=".8">
+    <path d="M28 68 Q75 25 115 66 T222 55"/>
+    <path d="M30 105 Q80 155 120 104 T222 122"/>
+    <path d="M30 150 Q78 110 116 151 T220 174"/>
+  </g>
+  <g fill="#35e6ff">
+    <circle cx="28" cy="68" r="4"/>
+    <circle cx="115" cy="66" r="4"/>
+    <circle cx="222" cy="55" r="4"/>
+    <circle cx="30" cy="105" r="4"/>
+    <circle cx="222" cy="122" r="4"/>
+  </g>
+  <circle cx="113" cy="103" r="61" fill="#020817"
+          stroke="#b8dfff" stroke-width="7"/>
+  <circle cx="113" cy="103" r="53" fill="url(#lens)"
+          stroke="#168bff" stroke-width="2"/>
+  <g fill="#18e6ff">
+    <rect x="76" y="103" width="7" height="20" rx="2"/>
+    <rect x="87" y="88" width="7" height="35" rx="2"/>
+    <rect x="98" y="96" width="7" height="27" rx="2"/>
+    <rect x="109" y="76" width="7" height="47" rx="2"/>
+    <rect x="120" y="91" width="7" height="32" rx="2"/>
+    <rect x="131" y="83" width="7" height="40" rx="2"/>
+    <rect x="142" y="99" width="7" height="24" rx="2"/>
+  </g>
+  <path d="M157 147 L194 184" stroke="#b8dfff"
+        stroke-width="17" stroke-linecap="round"/>
+  <path d="M157 147 L194 184" stroke="#1768bd"
+        stroke-width="8" stroke-linecap="round"/>
+  <text x="128" y="210" text-anchor="middle"
+        font-family="DejaVu Sans, sans-serif" font-size="24"
+        font-weight="bold" fill="#ffffff">O J</text>
+  <text x="128" y="231" text-anchor="middle"
+        font-family="DejaVu Sans, sans-serif" font-size="14"
+        font-weight="bold" fill="#27ddff">PacketScope</text>
+</svg>

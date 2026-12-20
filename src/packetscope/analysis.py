@@ -4,10 +4,10 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from scapy.layers.dns import DNS, DNSQR
-from scapy.layers.inet import IP, TCP, UDP
-from scapy.layers.inet6 import IPv6
+from scapy.layers.inet import ICMP, IP, TCP, UDP
+from scapy.layers.inet6 import _ICMPv6 as ICMPv6, IPv6
 from scapy.layers.http import HTTPRequest, HTTPResponse
-from scapy.layers.l2 import Ether
+from scapy.layers.l2 import ARP, Ether
 from scapy.packet import Packet, Raw
 
 
@@ -45,6 +45,12 @@ def packet_summary(packet: Packet, index: int) -> dict:
         protocol = "TCP"
     elif packet.haslayer(UDP):
         protocol = "UDP"
+    elif packet.haslayer(ICMPv6):
+        protocol = "ICMPv6"
+    elif packet.haslayer(ICMP):
+        protocol = "ICMP"
+    elif packet.haslayer(ARP):
+        protocol = "ARP"
     elif packet.haslayer(IPv6):
         protocol = "IPv6"
     elif packet.haslayer(IP):
