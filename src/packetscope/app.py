@@ -271,6 +271,12 @@ class PacketScopeWindow(QMainWindow):
             QTableWidget.EditTrigger.NoEditTriggers
         )
         self.anomaly_table.setAlternatingRowColors(True)
+        self.anomaly_table.itemSelectionChanged.connect(
+            self.show_selected_anomaly
+        )
+        self.anomaly_table.cellClicked.connect(
+            lambda _row, _column: self.show_selected_anomaly()
+        )
         self.anomaly_table.horizontalHeader().setStretchLastSection(True)
         anomalies_layout.addWidget(self.anomaly_table)
 
@@ -460,7 +466,9 @@ class PacketScopeWindow(QMainWindow):
             self._protocol_counts[protocol] += 1
 
             # Analyze every captured packet, regardless of display filter.
-            alerts = self.anomaly_detector.update(packet)
+            alerts = self.anomaly_detector.update(
+                packet, packet_number=index + 1
+            )
 
             for alert in alerts:
                 self._add_anomaly_alert(alert, index + 1)
@@ -519,6 +527,7 @@ class PacketScopeWindow(QMainWindow):
             "observed": alert.observed,
             "threshold": alert.threshold,
             "packet_number": packet_number,
+            "evidence_packets": list(alert.evidence_packets),
             "message": alert.message,
         }
         self.anomaly_alerts.append(record)
@@ -536,10 +545,45 @@ class PacketScopeWindow(QMainWindow):
 
         for column, value in enumerate(values):
             item = QTableWidgetItem(str(value))
-            item.setToolTip(record["message"])
+            evidence = record["evidence_packets"]
+            tooltip = record["message"]
+            if evidence:
+                tooltip += "\nEvidence packets: " + ", ".join(
+                    str(number) for number in evidence
+                )
+            item.setToolTip(tooltip)
             self.anomaly_table.setItem(row, column, item)
 
         self.anomaly_table.scrollToBottom()
+
+    def show_selected_anomaly(self):
+        """Navigate from an anomaly finding to its first evidence packet."""
+        row = self.anomaly_table.currentRow()
+        if row < 0 or row >= len(self.anomaly_alerts):
+            return
+
+        record = self.anomaly_alerts[row]
+        evidence = record["evidence_packets"]
+        packet_number = evidence[0] if evidence else record["packet_number"]
+        packet_index = int(packet_number) - 1
+
+        if not 0 <= packet_index < len(self.packets):
+            return
+
+        self.tabs.setCurrentIndex(0)
+
+        if packet_index not in self.visible_indices:
+            self.filter_input.clear()
+            self.populate_table(list(range(len(self.packets))))
+
+        try:
+            row_index = self.visible_indices.index(packet_index)
+        except ValueError:
+            return
+
+        self.table.selectRow(row_index)
+        self.table.scrollToItem(self.table.item(row_index, 0))
+        self.show_selected_packet()
 
     def update_live_stats(self):
         """Update the live capture statistics display."""

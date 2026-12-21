@@ -18,6 +18,7 @@ class AnomalyAlert:
     message: str
     observed: float
     threshold: float
+    evidence_packets: tuple[int, ...] = ()
 
 
 class TrafficAnomalyDetector:
@@ -43,7 +44,7 @@ class TrafficAnomalyDetector:
         self.min_baseline_pps = min_baseline_pps
         self.syn_threshold = syn_threshold
 
-        self._samples: deque[tuple[float, int, int]] = deque()
+        self._samples: deque[tuple[float, int | None, int]] = deque()
         self._baseline_pps: float | None = None
         self._first_packet_at: float | None = None
         self._last_alert: dict[str, float] = {}
@@ -60,6 +61,7 @@ class TrafficAnomalyDetector:
         packet: Packet,
         *,
         now: float | None = None,
+        packet_number: int | None = None,
     ) -> list[AnomalyAlert]:
         """Record a packet and return any newly detected indicators.
 
@@ -83,14 +85,22 @@ class TrafficAnomalyDetector:
             # SYN set, ACK clear: initial TCP connection attempt.
             is_syn = int(bool(flags & 0x02) and not bool(flags & 0x10))
 
-        self._samples.append((timestamp, 1, is_syn))
+        self._samples.append((timestamp, packet_number, is_syn))
         cutoff = timestamp - self.window_seconds
 
         while self._samples and self._samples[0][0] < cutoff:
             self._samples.popleft()
 
-        count = sum(sample[1] for sample in self._samples)
+        count = len(self._samples)
         syn_count = sum(sample[2] for sample in self._samples)
+        window_packets = tuple(
+            number for _, number, _ in self._samples
+            if number is not None
+        )
+        syn_packets = tuple(
+            number for _, number, is_syn_sample in self._samples
+            if number is not None and is_syn_sample
+        )
         current_pps = count / self.window_seconds
         alerts: list[AnomalyAlert] = []
 
@@ -109,6 +119,7 @@ class TrafficAnomalyDetector:
                     threshold=round(
                         self._baseline_pps * self.spike_multiplier, 2
                     ),
+                    evidence_packets=window_packets,
                 )
             )
 
@@ -123,6 +134,7 @@ class TrafficAnomalyDetector:
                     message="High volume of initial TCP SYN packets in the window.",
                     observed=float(syn_count),
                     threshold=float(self.syn_threshold),
+                    evidence_packets=syn_packets,
                 )
             )
 

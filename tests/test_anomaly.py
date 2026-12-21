@@ -95,3 +95,96 @@ def test_detector_expires_old_packets_from_window():
     )
 
     assert not any(alert.kind == "tcp_syn_burst" for alert in alerts)
+
+
+def test_syn_burst_alert_links_contributing_packet_numbers():
+    detector = TrafficAnomalyDetector(
+        window_seconds=10,
+        syn_threshold=3,
+    )
+
+    alerts = []
+    for number in range(1, 5):
+        packet = Ether() / IP() / TCP(flags="S", dport=80)
+        alerts.extend(
+            detector.update(packet, now=float(number), packet_number=number)
+        )
+
+    syn_alerts = [
+        alert for alert in alerts
+        if alert.kind == "tcp_syn_burst"
+    ]
+
+    assert syn_alerts
+    assert syn_alerts[0].evidence_packets == (1, 2, 3)
+
+
+def test_expired_packets_are_excluded_from_alert_evidence():
+    detector = TrafficAnomalyDetector(
+        window_seconds=2,
+        syn_threshold=1,
+    )
+
+    first_alerts = detector.update(
+        Ether() / IP() / TCP(flags="S"),
+        now=0,
+        packet_number=1,
+    )
+    second_alerts = detector.update(
+        Ether() / IP() / TCP(flags="S"),
+        now=5,
+        packet_number=2,
+    )
+
+    first_syn_alert = next(
+        alert for alert in first_alerts
+        if alert.kind == "tcp_syn_burst"
+    )
+    second_syn_alert = next(
+        alert for alert in second_alerts
+        if alert.kind == "tcp_syn_burst"
+    )
+
+    assert first_syn_alert.evidence_packets == (1,)
+    assert second_syn_alert.evidence_packets == (2,)
+
+
+def test_traffic_spike_alert_links_contributing_packet_numbers():
+    detector = TrafficAnomalyDetector(
+        window_seconds=2,
+        min_baseline_pps=1,
+        spike_multiplier=2,
+        syn_threshold=100,
+    )
+
+    # Establish a baseline of 1 packet per second.
+    detector.update(
+        Ether() / IP() / UDP(),
+        now=0,
+        packet_number=1,
+    )
+    detector.update(
+        Ether() / IP() / UDP(),
+        now=2,
+        packet_number=2,
+    )
+
+    # Increase traffic enough to exceed the baseline threshold.
+    alerts = []
+    for number, timestamp in enumerate((2.1, 2.2, 2.3, 2.4), start=3):
+        alerts.extend(
+            detector.update(
+                Ether() / IP() / UDP(),
+                now=timestamp,
+                packet_number=number,
+            )
+        )
+
+    spike_alerts = [
+        alert for alert in alerts
+        if alert.kind == "traffic_spike"
+    ]
+
+    assert spike_alerts
+    assert spike_alerts[0].evidence_packets
+    assert spike_alerts[0].evidence_packets == (2, 3, 4, 5)
