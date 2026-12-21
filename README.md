@@ -210,7 +210,11 @@ The roadmap describes possible future work, not functionality currently availabl
 
 ## License
 
-No license has been selected yet. Until a license is added, all rights are reserved. Contact the repository owner for permission before redistributing the project.
+O J PacketScope is licensed under the [MIT License](LICENSE).
+
+Copyright (c) 2026 OmarNJJ.
+
+See the `LICENSE` file for the full license text.
 
 ---
 
