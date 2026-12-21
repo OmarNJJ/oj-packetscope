@@ -58,6 +58,7 @@ class PacketScopeWindow(QMainWindow):
         self.storyline_events: list[dict] = []
         self.live_worker: LiveCaptureWorker | None = None
         self.live_mode = False
+        self._live_capture_error: str | None = None
         self.live_packets_seen = 0
         self.max_live_packets = 100_000
         self._stats_interval_packets = 0
@@ -360,6 +361,7 @@ class PacketScopeWindow(QMainWindow):
             return
 
         # Start a new capture session without changing offline PCAP loading.
+        self._live_capture_error = None
         self.packets = []
         self.visible_indices = []
         self.storyline_events = []
@@ -416,6 +418,8 @@ class PacketScopeWindow(QMainWindow):
             self.live_worker.stop_capture()
 
     def on_live_capture_error(self, message: str):
+        """Preserve capture failures until the next session starts."""
+        self._live_capture_error = message
         self.status.setText(message)
 
     def drain_live_packets(self):
@@ -618,8 +622,14 @@ class PacketScopeWindow(QMainWindow):
         self.update_live_stats()
         self.storyline_events = build_network_storyline(self.packets)
         self.populate_storyline()
+        queue_drops = (
+            self.live_worker.dropped_packets
+            if self.live_worker is not None
+            else 0
+        )
         self.status.setText(
-            f"Capture stopped | Stored {len(self.packets):,} packets"
+            f"Capture stopped | Stored {len(self.packets):,} packets | "
+            f"Queue drops: {queue_drops:,}"
         )
 
     def on_live_thread_finished(self):
@@ -638,10 +648,23 @@ class PacketScopeWindow(QMainWindow):
         if self.live_mode:
             self.storyline_events = build_network_storyline(self.packets)
             self.populate_storyline()
-            self.status.setText(
-                f"Live capture finished | Stored {len(self.packets):,} "
-                f"packets"
+
+            queue_drops = (
+                self.live_worker.dropped_packets
+                if self.live_worker is not None
+                else 0
             )
+            if self._live_capture_error:
+                self.status.setText(
+                    f"{self._live_capture_error} | "
+                    f"Stored {len(self.packets):,} packets | "
+                    f"Queue drops: {queue_drops:,}"
+                )
+            else:
+                self.status.setText(
+                    f"Live capture finished | Stored {len(self.packets):,} "
+                    f"packets | Queue drops: {queue_drops:,}"
+                )
 
     def closeEvent(self, event):
         """Do not destroy the window while the capture thread is running."""

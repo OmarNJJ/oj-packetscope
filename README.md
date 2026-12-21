@@ -8,9 +8,32 @@ Built with Python, PySide6, and Scapy, PacketScope supports offline PCAP/PCAPNG 
 
 PacketScope is designed as a focused, approachable network analysis tool. It is not a replacement for Wireshark or a comprehensive intrusion detection system.
 
+## At a glance
+
+- **Inspect traffic:** Browse packets and examine decoded protocol layers.
+- **Investigate connections:** Follow related DNS and TCP connection events.
+- **Review anomalies:** Examine packet-rate spikes and TCP SYN bursts.
+- **Trace findings to evidence:** Navigate from Storyline events and anomaly alerts to associated packets.
+- **Work offline or live:** Analyze saved captures or capture authorized traffic from a selected interface.
+
+## Screenshots
+
+### Packet analysis
+
+Inspect packet summaries, endpoints, protocols, and decoded packet details.
+
+![O J PacketScope packet analysis view](screenshots/packets-overview.png)
+
+### Network Storyline
+
+Explore related DNS and TCP connection events, then navigate to the associated packet evidence.
+
+![O J PacketScope Network Storyline view](screenshots/network-storyline.png)
+
 ## Features
 
 ### Offline packet analysis
+
 - Open PCAP and PCAPNG capture files.
 - Browse packets with timestamps, endpoints, protocols, lengths, and summaries.
 - Inspect decoded packet layers.
@@ -18,6 +41,7 @@ PacketScope is designed as a focused, approachable network analysis tool. It is 
 - View a bounded amount of packet payload data when explicitly requested.
 
 ### Live packet capture
+
 - Select an available network interface before starting a capture, such as `eth0` or `lo`.
 - Capture traffic through `dumpcap`.
 - Process captured packets as they arrive.
@@ -40,10 +64,10 @@ This provides a path from a high-level network event to the underlying packet, r
 
 PacketScope includes a lightweight traffic anomaly detector that identifies selected patterns during live capture.
 
-- **Packet-rate spikes:** identify traffic rates that exceed a threshold relative to the observed baseline.
-- **TCP SYN bursts:** identify windows containing a high number of TCP SYN packets.
+- **Packet-rate spikes:** Identify traffic rates that exceed a threshold relative to the observed baseline.
+- **TCP SYN bursts:** Identify observation windows containing a high number of TCP SYN packets.
 
-Detection thresholds are configurable in the anomaly detector. Alerts include contextual information and references to contributing packets where available. Selecting an alert navigates to its packet evidence in the Packets view.
+Detection thresholds and the observation window are configurable through the anomaly detector's Python constructor; the current GUI uses its default settings. Alerts include contextual information and references to contributing packets where available. Selecting an alert navigates to its packet evidence in the Packets view.
 
 These findings are heuristic indicators, not proof of malicious activity. Legitimate workloads, scanning, testing, and other network conditions can produce similar patterns.
 
@@ -66,16 +90,23 @@ The goal is to make investigation findings easier to examine and reproduce again
 
 Offline analysis does not require live-capture privileges. Live capture depends on the availability and configuration of the capture utility and network interfaces.
 
-## Installation
+## Quick start
 
-Clone the repository:
+### 1. Clone the repository
 
 ```bash
 git clone git@github.com:OmarNJJ/oj-packetscope.git
 cd oj-packetscope
 ```
 
-Create and activate a virtual environment.
+The SSH URL requires a GitHub account with an appropriate SSH key. If you prefer HTTPS, use:
+
+```bash
+git clone https://github.com/OmarNJJ/oj-packetscope.git
+cd oj-packetscope
+```
+
+### 2. Create a virtual environment
 
 **Linux / Kali Linux / macOS:**
 
@@ -91,28 +122,45 @@ python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 ```
 
-Install the project and development dependencies:
+### 3. Install PacketScope
 
 ```bash
 python -m pip install --upgrade pip
 python -m pip install -e ".[dev]"
 ```
 
-For live capture, install `dumpcap` using your operating system's supported package or Wireshark installation method. Configure capture permissions according to your operating system's security guidance. Avoid running the entire desktop application as root merely to obtain capture access.
-
-## Running PacketScope
-
-After installation, launch the application using:
+### 4. Launch the application
 
 ```bash
 packetscope
 ```
 
-Alternatively, run the Python module:
+Alternatively:
 
 ```bash
 python -m packetscope
 ```
+
+## Live-capture permissions
+
+Live capture requires `dumpcap`, the capture utility provided by Wireshark, and permission to capture on the selected interface.
+
+- **Kali Linux / Debian-based systems:** Install the distribution's supported Wireshark/dumpcap package and follow its documented capture-permission setup.
+- **Other Linux distributions:** Follow the distribution's guidance for granting capture access to the appropriate user or group.
+- **Windows:** Install a supported Wireshark package and its required capture driver, then follow the installation's permission requirements.
+- **macOS:** Install a supported capture utility and configure interface access according to its installation guidance.
+
+Verify that `dumpcap` is available on your system:
+
+```bash
+dumpcap --version
+```
+
+If the command is not found, install the appropriate capture utility before attempting live capture.
+
+**Security guidance:** Prefer the least-privilege capture configuration supported by your operating system. Avoid running the entire desktop application as root or administrator merely to obtain packet-capture access. You can still use PacketScope for offline analysis without live-capture permissions.
+
+## Usage
 
 ### Analyze an existing capture
 
