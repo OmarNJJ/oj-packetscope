@@ -79,45 +79,50 @@ class PacketScopeWindow(QMainWindow):
         root = QWidget()
         layout = QVBoxLayout(root)
 
-        # Top controls
-        top = QHBoxLayout()
+        # Two-row toolbar keeps controls readable at smaller window sizes.
+        top = QVBoxLayout()
+        capture_controls = QHBoxLayout()
+        filter_controls = QHBoxLayout()
 
         self.open_button = QPushButton("Open PCAP / PCAPNG")
         self.open_button.clicked.connect(self.open_capture)
-        top.addWidget(self.open_button)
+        capture_controls.addWidget(self.open_button)
 
-        top.addWidget(QLabel("Interface"))
+        capture_controls.addWidget(QLabel("Interface"))
         self.interface_combo = QComboBox()
+        self.interface_combo.setMinimumWidth(110)
         self.refresh_interfaces()
-        top.addWidget(self.interface_combo)
+        capture_controls.addWidget(self.interface_combo)
 
         self.bpf_input = QLineEdit()
         self.bpf_input.setPlaceholderText("BPF capture filter (optional)")
-        self.bpf_input.setMaximumWidth(210)
-        top.addWidget(self.bpf_input)
+        self.bpf_input.setMinimumWidth(140)
+        self.bpf_input.setMaximumWidth(260)
+        capture_controls.addWidget(self.bpf_input, 1)
 
         self.start_live_button = QPushButton("Start Live")
         self.start_live_button.clicked.connect(self.start_live_capture)
-        top.addWidget(self.start_live_button)
+        capture_controls.addWidget(self.start_live_button)
 
         self.stop_live_button = QPushButton("Stop")
         self.stop_live_button.clicked.connect(self.stop_live_capture)
         self.stop_live_button.setEnabled(False)
-        top.addWidget(self.stop_live_button)
+        capture_controls.addWidget(self.stop_live_button)
 
-        top.addWidget(QLabel("Display filter"))
-
+        filter_controls.addWidget(QLabel("Display filter"))
         self.filter_input = QLineEdit()
         self.filter_input.setPlaceholderText(
             "e.g. dns or tcp and port 443"
         )
         self.filter_input.returnPressed.connect(self.apply_filter)
-        top.addWidget(self.filter_input, 1)
+        filter_controls.addWidget(self.filter_input, 1)
 
         apply_button = QPushButton("Apply")
         apply_button.clicked.connect(self.apply_filter)
-        top.addWidget(apply_button)
+        filter_controls.addWidget(apply_button)
 
+        top.addLayout(capture_controls)
+        top.addLayout(filter_controls)
         layout.addLayout(top)
 
         self.status = QLabel(
@@ -170,7 +175,23 @@ class PacketScopeWindow(QMainWindow):
         self.table.itemSelectionChanged.connect(
             self.show_selected_packet
         )
-        self.table.horizontalHeader().setStretchLastSection(True)
+        packet_header = self.table.horizontalHeader()
+        packet_header.setStretchLastSection(True)
+
+        from PySide6.QtWidgets import QHeaderView
+        packet_header.setSectionResizeMode(
+            QHeaderView.ResizeMode.Interactive
+        )
+        packet_header.setSectionResizeMode(
+            6, QHeaderView.ResizeMode.Stretch
+        )
+        self.table.setColumnWidth(0, 65)
+        self.table.setColumnWidth(1, 155)
+        self.table.setColumnWidth(2, 180)
+        self.table.setColumnWidth(3, 180)
+        self.table.setColumnWidth(4, 100)
+        self.table.setColumnWidth(5, 80)
+
         packet_splitter.addWidget(self.table)
 
         # Decoded packet details
@@ -298,6 +319,22 @@ class PacketScopeWindow(QMainWindow):
                 border: 1px solid #3b414b;
                 selection-background-color: #315a85;
                 selection-color: #ffffff;
+            }
+            QComboBox {
+                background-color: #303640;
+                color: #ffffff;
+                border: 1px solid #505865;
+                border-radius: 4px;
+                padding: 5px 8px;
+                min-height: 20px;
+            }
+            QComboBox QAbstractItemView {
+                background-color: #20242b;
+                color: #ffffff;
+                selection-background-color: #315a85;
+                selection-color: #ffffff;
+                border: 1px solid #505865;
+                outline: 0;
             }
             QHeaderView::section {
                 background: #303640;
