@@ -1,3 +1,6 @@
+import io
+import subprocess
+
 import pytest
 from scapy.layers.inet import IP, TCP
 from scapy.layers.l2 import Ether
@@ -9,7 +12,6 @@ from packetscope.live_capture import LiveCaptureWorker
 def test_queue_overflow_counts_discarded_packets(monkeypatch):
     monkeypatch.setattr(live_capture, "MAX_QUEUED_PACKETS", 2)
     worker = LiveCaptureWorker("lo")
-
     packets = [
         Ether() / IP() / TCP(dport=80),
         Ether() / IP() / TCP(dport=443),
@@ -27,7 +29,6 @@ def test_queue_overflow_counts_discarded_packets(monkeypatch):
 
 def test_drain_packets_respects_limit():
     worker = LiveCaptureWorker("lo")
-
     for _ in range(4):
         worker._queue_packet(Ether() / IP() / TCP())
 
@@ -50,7 +51,6 @@ def test_missing_dumpcap_reports_error_and_stops(monkeypatch):
     worker = LiveCaptureWorker("lo")
     errors = []
     stopped = []
-
     worker.capture_error.connect(errors.append)
     worker.capture_stopped.connect(lambda: stopped.append(True))
 
@@ -59,6 +59,114 @@ def test_missing_dumpcap_reports_error_and_stops(monkeypatch):
     assert len(errors) == 1
     assert "dumpcap was not found" in errors[0]
     assert stopped == [True]
+
+
+def test_dumpcap_command_includes_interface_and_filter(monkeypatch):
+    captured = {}
+
+    class FakeProcess:
+        def __init__(self):
+            self.stdout = io.BytesIO(b"")
+            self.returncode = 0
+
+        def poll(self):
+            return self.returncode
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+        def terminate(self):
+            self.returncode = 0
+
+        def kill(self):
+            self.returncode = -9
+
+    process = FakeProcess()
+    monkeypatch.setattr(
+        live_capture.shutil, "which", lambda _: "/usr/bin/dumpcap"
+    )
+
+    def fake_popen(command, **kwargs):
+        captured["command"] = command
+        captured["kwargs"] = kwargs
+        return process
+
+    monkeypatch.setattr(live_capture.subprocess, "Popen", fake_popen)
+
+    # Avoid parsing an intentionally empty stream in this command test.
+    class EmptyReader:
+        def __init__(self, stream):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def __iter__(self):
+            return iter(())
+
+    monkeypatch.setattr(live_capture, "PcapNgReader", EmptyReader)
+
+    LiveCaptureWorker("eth0", "tcp port 80").run()
+
+    command = captured["command"]
+    assert command[0] == "/usr/bin/dumpcap"
+    assert command[command.index("-i") + 1] == "eth0"
+    assert command[command.index("-w") + 1] == "-"
+    assert command[command.index("-f") + 1] == "tcp port 80"
+    assert captured["kwargs"]["stdout"] == subprocess.PIPE
+
+
+def test_empty_filter_is_omitted_from_dumpcap_command(monkeypatch):
+    captured = {}
+
+    class FakeProcess:
+        def __init__(self):
+            self.stdout = io.BytesIO(b"")
+            self.returncode = 0
+
+        def poll(self):
+            return self.returncode
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+        def terminate(self):
+            self.returncode = 0
+
+        def kill(self):
+            self.returncode = -9
+
+    monkeypatch.setattr(
+        live_capture.shutil, "which", lambda _: "/usr/bin/dumpcap"
+    )
+
+    def fake_popen(command, **kwargs):
+        captured["command"] = command
+        return FakeProcess()
+
+    monkeypatch.setattr(live_capture.subprocess, "Popen", fake_popen)
+
+    class EmptyReader:
+        def __init__(self, stream):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def __iter__(self):
+            return iter(())
+
+    monkeypatch.setattr(live_capture, "PcapNgReader", EmptyReader)
+
+    LiveCaptureWorker("eth0", "   ").run()
+
+    assert "-f" not in captured["command"]
 
 
 def test_dumpcap_stream_failure_reports_error_and_cleans_up(monkeypatch):
@@ -70,10 +178,9 @@ def test_dumpcap_stream_failure_reports_error_and_cleans_up(monkeypatch):
             self.closed = True
 
     class FakeProcess:
-        def __init__(self, *args, **kwargs):
+        def __init__(self):
             self.stdout = FakeStdout()
             self.returncode = None
-            self.terminated = False
             self.wait_calls = 0
 
         def poll(self):
@@ -85,14 +192,12 @@ def test_dumpcap_stream_failure_reports_error_and_cleans_up(monkeypatch):
             return self.returncode
 
         def terminate(self):
-            self.terminated = True
             self.returncode = 2
 
         def kill(self):
             self.returncode = -9
 
     process = FakeProcess()
-
     monkeypatch.setattr(
         live_capture.shutil, "which", lambda _: "/usr/bin/dumpcap"
     )
@@ -118,7 +223,6 @@ def test_dumpcap_stream_failure_reports_error_and_cleans_up(monkeypatch):
     worker = LiveCaptureWorker("lo")
     errors = []
     stopped = []
-
     worker.capture_error.connect(errors.append)
     worker.capture_stopped.connect(lambda: stopped.append(True))
 
@@ -132,17 +236,15 @@ def test_dumpcap_stream_failure_reports_error_and_cleans_up(monkeypatch):
 
 
 def test_dumpcap_nonzero_exit_reports_diagnostic(monkeypatch):
-    import io
-
     class FakeStdout:
-        def close(self):
-            self.closed = True
-
         def __init__(self):
             self.closed = False
 
+        def close(self):
+            self.closed = True
+
     class FakeProcess:
-        def __init__(self, *args, **kwargs):
+        def __init__(self):
             self.stdout = FakeStdout()
             self.returncode = None
 
@@ -161,7 +263,6 @@ def test_dumpcap_nonzero_exit_reports_diagnostic(monkeypatch):
 
     process = FakeProcess()
     diagnostic = b"simulated dumpcap failure"
-
     monkeypatch.setattr(
         live_capture.shutil, "which", lambda _: "/usr/bin/dumpcap"
     )
@@ -183,22 +284,17 @@ def test_dumpcap_nonzero_exit_reports_diagnostic(monkeypatch):
             return iter(())
 
     monkeypatch.setattr(live_capture, "PcapNgReader", EmptyReader)
+    monkeypatch.setattr(
+        live_capture.tempfile,
+        "TemporaryFile",
+        lambda *args, **kwargs: io.BytesIO(diagnostic),
+    )
 
     worker = LiveCaptureWorker("lo")
     errors = []
     stopped = []
-
     worker.capture_error.connect(errors.append)
     worker.capture_stopped.connect(lambda: stopped.append(True))
-
-    # Supply diagnostic text when the worker reads dumpcap's error log.
-
-    def fake_temporary_file(*args, **kwargs):
-        return io.BytesIO(diagnostic)
-
-    monkeypatch.setattr(
-        live_capture.tempfile, "TemporaryFile", fake_temporary_file
-    )
 
     worker.run()
 
@@ -224,7 +320,6 @@ def test_stop_capture_terminates_running_process():
 
     worker = LiveCaptureWorker("lo")
     process = FakeProcess()
-
     with worker._process_lock:
         worker._process = process
 
@@ -232,3 +327,14 @@ def test_stop_capture_terminates_running_process():
 
     assert worker._stop_requested.is_set()
     assert process.terminate_called
+
+
+def test_queue_packet_from_capture_callback():
+    worker = LiveCaptureWorker("lo")
+    packet = Ether() / IP() / TCP(dport=443)
+    worker._queue_packet(packet)
+
+    packets = worker.drain_packets()
+    assert len(packets) == 1
+    assert packets[0].haslayer(TCP)
+    assert packets[0][TCP].dport == 443
