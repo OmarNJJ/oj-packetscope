@@ -1,6 +1,3 @@
-import io
-import subprocess
-
 import pytest
 from scapy.layers.inet import IP, TCP
 from scapy.layers.l2 import Ether
@@ -17,7 +14,6 @@ def test_queue_overflow_counts_discarded_packets(monkeypatch):
         Ether() / IP() / TCP(dport=443),
         Ether() / IP() / TCP(dport=22),
     ]
-
     for packet in packets:
         worker._queue_packet(packet)
 
@@ -46,295 +42,169 @@ def test_drain_packets_rejects_nonpositive_limits(limit):
     assert len(worker.drain_packets()) == 1
 
 
-def test_missing_dumpcap_reports_error_and_stops(monkeypatch):
-    monkeypatch.setattr(live_capture.shutil, "which", lambda _: None)
-    worker = LiveCaptureWorker("lo")
-    errors = []
-    stopped = []
-    worker.capture_error.connect(errors.append)
-    worker.capture_stopped.connect(lambda: stopped.append(True))
+def test_available_interfaces_uses_scapy(monkeypatch):
+    monkeypatch.setattr(
+        live_capture, "get_if_list", lambda: ["lo", "ens37", "ens33"]
+    )
 
-    worker.run()
-
-    assert len(errors) == 1
-    assert "dumpcap was not found" in errors[0]
-    assert stopped == [True]
+    assert live_capture.available_interfaces() == ["ens33", "ens37", "lo"]
 
 
-def test_dumpcap_command_includes_interface_and_filter(monkeypatch):
+def test_async_sniffer_receives_interface_filter_and_callback(monkeypatch):
     captured = {}
 
-    class FakeProcess:
-        def __init__(self):
-            self.stdout = io.BytesIO(b"")
-            self.returncode = 0
+    class FakeSniffer:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+            self.running = False
+            self.exception = None
+            self.thread = None
 
-        def poll(self):
-            return self.returncode
+        def start(self):
+            self.running = True
 
-        def wait(self, timeout=None):
-            return self.returncode
+        def stop(self, join=True):
+            captured["stop_join"] = join
+            self.running = False
 
-        def terminate(self):
-            self.returncode = 0
+        def join(self):
+            captured["joined"] = True
 
-        def kill(self):
-            self.returncode = -9
+    monkeypatch.setattr(live_capture, "AsyncSniffer", FakeSniffer)
 
-    process = FakeProcess()
-    monkeypatch.setattr(
-        live_capture.shutil, "which", lambda _: "/usr/bin/dumpcap"
-    )
+    worker = LiveCaptureWorker("lo", bpf_filter="tcp port 443")
+    errors = []
+    started = []
+    stopped = []
+    worker.capture_error.connect(errors.append)
+    worker.capture_started.connect(lambda: started.append(True))
+    worker.capture_stopped.connect(lambda: stopped.append(True))
 
-    def fake_popen(command, **kwargs):
-        captured["command"] = command
-        captured["kwargs"] = kwargs
-        return process
+    # End the fake capture immediately after the worker observes startup.
+    original_wait = worker._stop_requested.wait
 
-    monkeypatch.setattr(live_capture.subprocess, "Popen", fake_popen)
+    def stop_after_start(timeout):
+        worker._sniffer.running = False
+        return original_wait(0)
 
-    # Avoid parsing an intentionally empty stream in this command test.
-    class EmptyReader:
-        def __init__(self, stream):
-            pass
+    monkeypatch.setattr(worker._stop_requested, "wait", stop_after_start)
+    worker.run()
 
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
-
-        def __iter__(self):
-            return iter(())
-
-    monkeypatch.setattr(live_capture, "PcapNgReader", EmptyReader)
-
-    LiveCaptureWorker("eth0", "tcp port 80").run()
-
-    command = captured["command"]
-    assert command[0] == "/usr/bin/dumpcap"
-    assert command[command.index("-i") + 1] == "eth0"
-    assert command[command.index("-w") + 1] == "-"
-    assert command[command.index("-f") + 1] == "tcp port 80"
-    assert captured["kwargs"]["stdout"] == subprocess.PIPE
+    assert captured["iface"] == "lo"
+    assert captured["filter"] == "tcp port 443"
+    assert captured["store"] is False
+    assert callable(captured["prn"])
+    assert started == [True]
+    assert stopped == [True]
+    assert errors == []
 
 
-def test_empty_filter_is_omitted_from_dumpcap_command(monkeypatch):
+def test_empty_filter_is_passed_as_none(monkeypatch):
     captured = {}
 
-    class FakeProcess:
-        def __init__(self):
-            self.stdout = io.BytesIO(b"")
-            self.returncode = 0
+    class FakeSniffer:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+            self.running = False
+            self.exception = None
+            self.thread = None
 
-        def poll(self):
-            return self.returncode
+        def start(self):
+            self.running = True
 
-        def wait(self, timeout=None):
-            return self.returncode
+        def stop(self, join=True):
+            self.running = False
 
-        def terminate(self):
-            self.returncode = 0
-
-        def kill(self):
-            self.returncode = -9
-
-    monkeypatch.setattr(
-        live_capture.shutil, "which", lambda _: "/usr/bin/dumpcap"
-    )
-
-    def fake_popen(command, **kwargs):
-        captured["command"] = command
-        return FakeProcess()
-
-    monkeypatch.setattr(live_capture.subprocess, "Popen", fake_popen)
-
-    class EmptyReader:
-        def __init__(self, stream):
+        def join(self):
             pass
 
-        def __enter__(self):
-            return self
+    monkeypatch.setattr(live_capture, "AsyncSniffer", FakeSniffer)
+    worker = LiveCaptureWorker("lo", "   ")
 
-        def __exit__(self, *args):
-            return False
-
-        def __iter__(self):
-            return iter(())
-
-    monkeypatch.setattr(live_capture, "PcapNgReader", EmptyReader)
-
-    LiveCaptureWorker("eth0", "   ").run()
-
-    assert "-f" not in captured["command"]
-
-
-def test_dumpcap_stream_failure_reports_error_and_cleans_up(monkeypatch):
-    class FakeStdout:
-        def __init__(self):
-            self.closed = False
-
-        def close(self):
-            self.closed = True
-
-    class FakeProcess:
-        def __init__(self):
-            self.stdout = FakeStdout()
-            self.returncode = None
-            self.wait_calls = 0
-
-        def poll(self):
-            return self.returncode
-
-        def wait(self, timeout=None):
-            self.wait_calls += 1
-            self.returncode = 2
-            return self.returncode
-
-        def terminate(self):
-            self.returncode = 2
-
-        def kill(self):
-            self.returncode = -9
-
-    process = FakeProcess()
     monkeypatch.setattr(
-        live_capture.shutil, "which", lambda _: "/usr/bin/dumpcap"
+        worker._stop_requested, "wait", lambda timeout: (
+            setattr(worker._sniffer, "running", False) or False
+        )
     )
-    monkeypatch.setattr(
-        live_capture.subprocess, "Popen", lambda *args, **kwargs: process
-    )
+    worker.run()
 
-    class BrokenReader:
-        def __init__(self, stream):
+    assert captured["filter"] is None
+
+
+def test_sniffer_start_failure_reports_error_and_stops(monkeypatch):
+    class FakeSniffer:
+        def __init__(self, **kwargs):
             pass
 
-        def __enter__(self):
-            return self
+        def start(self):
+            raise OSError("simulated capture permission failure")
 
-        def __exit__(self, *args):
-            return False
-
-        def __iter__(self):
-            raise OSError("simulated stream failure")
-
-    monkeypatch.setattr(live_capture, "PcapNgReader", BrokenReader)
+    monkeypatch.setattr(live_capture, "AsyncSniffer", FakeSniffer)
 
     worker = LiveCaptureWorker("lo")
     errors = []
+    started = []
     stopped = []
     worker.capture_error.connect(errors.append)
+    worker.capture_started.connect(lambda: started.append(True))
     worker.capture_stopped.connect(lambda: stopped.append(True))
 
     worker.run()
 
     assert len(errors) == 1
-    assert "simulated stream failure" in errors[0]
+    assert "simulated capture permission failure" in errors[0]
     assert stopped == [True]
-    assert process.stdout.closed
-    assert process.wait_calls >= 1
+    assert started == []
 
 
-def test_dumpcap_nonzero_exit_reports_diagnostic(monkeypatch):
-    class FakeStdout:
-        def __init__(self):
-            self.closed = False
+def test_sniffer_callback_queues_packet(monkeypatch):
+    captured = {}
 
-        def close(self):
-            self.closed = True
+    class FakeSniffer:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+            self.running = False
+            self.exception = None
+            self.thread = None
 
-    class FakeProcess:
-        def __init__(self):
-            self.stdout = FakeStdout()
-            self.returncode = None
+        def start(self):
+            self.running = True
+            self.running = False
 
-        def poll(self):
-            return self.returncode
+        def stop(self, join=True):
+            self.running = False
 
-        def wait(self, timeout=None):
-            self.returncode = 2
-            return self.returncode
-
-        def terminate(self):
-            self.returncode = 2
-
-        def kill(self):
-            self.returncode = -9
-
-    process = FakeProcess()
-    diagnostic = b"simulated dumpcap failure"
-    monkeypatch.setattr(
-        live_capture.shutil, "which", lambda _: "/usr/bin/dumpcap"
-    )
-    monkeypatch.setattr(
-        live_capture.subprocess, "Popen", lambda *args, **kwargs: process
-    )
-
-    class EmptyReader:
-        def __init__(self, stream):
+        def join(self):
             pass
 
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
-
-        def __iter__(self):
-            return iter(())
-
-    monkeypatch.setattr(live_capture, "PcapNgReader", EmptyReader)
-    monkeypatch.setattr(
-        live_capture.tempfile,
-        "TemporaryFile",
-        lambda *args, **kwargs: io.BytesIO(diagnostic),
-    )
-
+    monkeypatch.setattr(live_capture, "AsyncSniffer", FakeSniffer)
     worker = LiveCaptureWorker("lo")
-    errors = []
-    stopped = []
-    worker.capture_error.connect(errors.append)
-    worker.capture_stopped.connect(lambda: stopped.append(True))
+    packet = Ether() / IP() / TCP(dport=443)
 
-    worker.run()
+    worker._queue_packet(packet)
+    packets = worker.drain_packets()
 
-    assert len(errors) == 1
-    assert "status 2" in errors[0]
-    assert "simulated dumpcap failure" in errors[0]
-    assert stopped == [True]
-    assert process.stdout.closed
+    assert len(packets) == 1
+    assert packets[0].haslayer(TCP)
+    assert packets[0][TCP].dport == 443
 
 
-def test_stop_capture_terminates_running_process():
-    class FakeProcess:
+def test_stop_capture_stops_active_sniffer():
+    class FakeSniffer:
         def __init__(self):
-            self.returncode = None
-            self.terminate_called = False
+            self.running = True
+            self.stop_called = False
 
-        def poll(self):
-            return self.returncode
-
-        def terminate(self):
-            self.terminate_called = True
-            self.returncode = -15
+        def stop(self, join=True):
+            self.stop_called = True
+            self.running = False
 
     worker = LiveCaptureWorker("lo")
-    process = FakeProcess()
-    with worker._process_lock:
-        worker._process = process
+    sniffer = FakeSniffer()
+    with worker._sniffer_lock:
+        worker._sniffer = sniffer
 
     worker.stop_capture()
 
     assert worker._stop_requested.is_set()
-    assert process.terminate_called
-
-
-def test_queue_packet_from_capture_callback():
-    worker = LiveCaptureWorker("lo")
-    packet = Ether() / IP() / TCP(dport=443)
-    worker._queue_packet(packet)
-
-    packets = worker.drain_packets()
-    assert len(packets) == 1
-    assert packets[0].haslayer(TCP)
-    assert packets[0][TCP].dport == 443
+    assert sniffer.stop_called

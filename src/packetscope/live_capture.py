@@ -1,16 +1,13 @@
-"""Background worker using dumpcap for authorized live packet capture."""
+"""Background worker for direct Scapy live packet capture."""
 from __future__ import annotations
 
 import queue
-import shutil
-import subprocess
-import tempfile
 import threading
+import time
 
 from PySide6.QtCore import QThread, Signal
-from scapy.all import get_if_list
+from scapy.all import AsyncSniffer, get_if_list
 from scapy.packet import Packet
-from scapy.utils import PcapNgReader
 
 
 MAX_QUEUED_PACKETS = 5000
@@ -22,7 +19,7 @@ def available_interfaces() -> list[str]:
 
 
 class LiveCaptureWorker(QThread):
-    """Capture packets from dumpcap's PCAPNG output stream."""
+    """Capture packets directly through Scapy without an external utility."""
 
     capture_error = Signal(str)
     capture_started = Signal()
@@ -43,8 +40,8 @@ class LiveCaptureWorker(QThread):
         )
         self._drop_lock = threading.Lock()
         self._dropped_packets = 0
-        self._process: subprocess.Popen | None = None
-        self._process_lock = threading.Lock()
+        self._sniffer: AsyncSniffer | None = None
+        self._sniffer_lock = threading.Lock()
 
     @property
     def dropped_packets(self) -> int:
@@ -73,106 +70,82 @@ class LiveCaptureWorker(QThread):
                 self._dropped_packets += 1
 
     def run(self) -> None:
-        """Read each captured packet once from dumpcap's PCAPNG stream."""
-        process = None
+        """Run Scapy's capture loop until stopped or an error occurs."""
+        sniffer = None
+        try:
+            if self._stop_requested.is_set():
+                return
 
-        # Keep diagnostic output separate from the packet stream.
-        with tempfile.TemporaryFile(mode="w+b") as error_log:
-            try:
-                dumpcap = shutil.which("dumpcap")
-                if not dumpcap:
-                    raise RuntimeError(
-                        "dumpcap was not found. Install Wireshark's dumpcap helper."
-                    )
+            sniffer = AsyncSniffer(
+                iface=self.interface,
+                filter=self.bpf_filter or None,
+                store=False,
+                prn=self._queue_packet,
+            )
+            with self._sniffer_lock:
+                self._sniffer = sniffer
 
-                command = [
-                    dumpcap,
-                    "-q",
-                    "-Q",
-                    "-i", self.interface,
-                    "-w", "-",
-                ]
-                if self.bpf_filter:
-                    command.extend(["-f", self.bpf_filter])
+            sniffer.start()
 
-                process = subprocess.Popen(
-                    command,
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.PIPE,
-                    stderr=error_log,
-                    bufsize=0,
+            # AsyncSniffer starts its capture thread asynchronously. Wait for
+            # its running flag before announcing that capture has started.
+            deadline = time.monotonic() + 5
+            while not sniffer.running and time.monotonic() < deadline:
+                if self._stop_requested.is_set():
+                    break
+                if getattr(sniffer, "exception", None) is not None:
+                    raise sniffer.exception
+                time.sleep(0.01)
+
+            if not sniffer.running:
+                if self._stop_requested.is_set():
+                    return
+                raise RuntimeError(
+                    "Scapy capture did not start; check interface and permissions."
                 )
 
-                with self._process_lock:
-                    self._process = process
+            self.capture_started.emit()
 
-                if process.stdout is None:
-                    raise RuntimeError("Could not open dumpcap's output stream.")
+            while not self._stop_requested.wait(0.05):
+                if not sniffer.running:
+                    if getattr(sniffer, "exception", None) is not None:
+                        raise sniffer.exception
+                    break
 
-                # Check for an immediate startup failure before reading the stream.
-                if process.poll() is not None:
-                    error_log.seek(0)
-                    details = error_log.read().decode(errors="replace").strip()
-                    raise RuntimeError(
-                        f"dumpcap exited during startup: "
-                        f"{details or 'no error details'}"
-                    )
+        except Exception as exc:
+            if not self._stop_requested.is_set():
+                self.capture_error.emit(
+                    f"Live capture failed: {type(exc).__name__}: {exc}"
+                )
 
-                self.capture_started.emit()
+        finally:
+            with self._sniffer_lock:
+                self._sniffer = None
 
-                # PcapNgReader consumes the stream incrementally; it does not
-                # reopen a file or rescan packets already delivered.
-                with PcapNgReader(process.stdout) as reader:
-                    for packet in reader:
-                        if self._stop_requested.is_set():
-                            break
-                        self._queue_packet(packet)
-
-                if not self._stop_requested.is_set():
-                    return_code = process.wait()
-                    if return_code != 0:
-                        error_log.seek(0)
-                        details = error_log.read().decode(
-                            errors="replace"
-                        ).strip()
-                        raise RuntimeError(
-                            f"dumpcap exited with status {return_code}: "
-                            f"{details or 'no error details'}"
+            if sniffer is not None:
+                try:
+                    if getattr(sniffer, "running", False):
+                        sniffer.stop(join=True)
+                    elif getattr(sniffer, "thread", None) is not None:
+                        sniffer.join()
+                except Exception as exc:
+                    if not self._stop_requested.is_set():
+                        self.capture_error.emit(
+                            f"Error stopping capture: {type(exc).__name__}: {exc}"
                         )
-
-            except Exception as exc:
-                if not self._stop_requested.is_set():
-                    self.capture_error.emit(
-                        f"Live capture failed: {type(exc).__name__}: {exc}"
-                    )
-
-            finally:
-                if process is not None:
-                    if process.poll() is None:
-                        process.terminate()
-                    try:
-                        process.wait(timeout=3)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                        process.wait(timeout=2)
-
-                    if process.stdout is not None:
-                        process.stdout.close()
-
-                with self._process_lock:
-                    self._process = None
-
-                self.capture_stopped.emit()
+            self.capture_stopped.emit()
 
     def stop_capture(self) -> None:
-        """Request shutdown and unblock the streaming reader."""
+        """Request shutdown of the Scapy capture loop."""
         self._stop_requested.set()
 
-        with self._process_lock:
-            process = self._process
+        with self._sniffer_lock:
+            sniffer = self._sniffer
 
-        if process is not None and process.poll() is None:
+        if sniffer is not None:
             try:
-                process.terminate()
-            except OSError:
+                if sniffer.running:
+                    sniffer.stop(join=False)
+            except Exception:
+                # The worker's finally block performs final cleanup.
                 pass
