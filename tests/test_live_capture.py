@@ -208,3 +208,45 @@ def test_stop_capture_stops_active_sniffer():
 
     assert worker._stop_requested.is_set()
     assert sniffer.stop_called
+
+
+def test_async_sniffer_thread_failure_reports_error(monkeypatch):
+    class FakeThread:
+        def is_alive(self):
+            return False
+
+    class FakeSniffer:
+        def __init__(self, **kwargs):
+            self.running = False
+            self.exception = None
+            self.thread = FakeThread()
+
+        def start(self):
+            self.running = True
+            self.exception = PermissionError(
+                1, "Operation not permitted"
+            )
+
+        def join(self):
+            pass
+
+        def stop(self, join=True):
+            self.running = False
+
+    monkeypatch.setattr(live_capture, "AsyncSniffer", FakeSniffer)
+
+    worker = LiveCaptureWorker("lo")
+    errors = []
+    started = []
+    stopped = []
+    worker.capture_error.connect(errors.append)
+    worker.capture_started.connect(lambda: started.append(True))
+    worker.capture_stopped.connect(lambda: stopped.append(True))
+
+    worker.run()
+
+    assert len(errors) == 1
+    assert "PermissionError" in errors[0]
+    assert "Operation not permitted" in errors[0]
+    assert started == []
+    assert stopped == [True]

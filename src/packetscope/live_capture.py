@@ -87,17 +87,27 @@ class LiveCaptureWorker(QThread):
 
             sniffer.start()
 
-            # AsyncSniffer starts its capture thread asynchronously. Wait for
-            # its running flag before announcing that capture has started.
+            # Validate Scapy's asynchronous startup before reporting success.
             deadline = time.monotonic() + 5
-            while not sniffer.running and time.monotonic() < deadline:
-                if self._stop_requested.is_set():
-                    break
-                if getattr(sniffer, "exception", None) is not None:
-                    raise sniffer.exception
-                time.sleep(0.01)
+            while time.monotonic() < deadline:
+                exception = getattr(sniffer, "exception", None)
+                if exception is not None:
+                    raise exception
 
-            if not sniffer.running:
+                thread = getattr(sniffer, "thread", None)
+                if thread is not None and not thread.is_alive():
+                    raise RuntimeError(
+                        "Scapy capture thread exited during startup."
+                    )
+
+                if sniffer.running and (thread is None or thread.is_alive()):
+                    break
+
+                if self._stop_requested.is_set():
+                    return
+
+                time.sleep(0.01)
+            else:
                 if self._stop_requested.is_set():
                     return
                 raise RuntimeError(
@@ -105,13 +115,19 @@ class LiveCaptureWorker(QThread):
                 )
 
             self.capture_started.emit()
-
             while not self._stop_requested.wait(0.05):
-                if not sniffer.running:
-                    if getattr(sniffer, "exception", None) is not None:
-                        raise sniffer.exception
-                    break
+                exception = getattr(sniffer, "exception", None)
+                if exception is not None:
+                    raise exception
 
+                thread = getattr(sniffer, "thread", None)
+                if thread is not None and not thread.is_alive():
+                    raise RuntimeError(
+                        "Scapy capture thread exited unexpectedly."
+                    )
+
+                if not sniffer.running:
+                    break
         except Exception as exc:
             if not self._stop_requested.is_set():
                 self.capture_error.emit(
@@ -129,9 +145,16 @@ class LiveCaptureWorker(QThread):
                     elif getattr(sniffer, "thread", None) is not None:
                         sniffer.join()
                 except Exception as exc:
-                    if not self._stop_requested.is_set():
+                    capture_exception = getattr(
+                        sniffer, "exception", None
+                    )
+                    if (
+                        not self._stop_requested.is_set()
+                        and capture_exception is None
+                    ):
                         self.capture_error.emit(
-                            f"Error stopping capture: {type(exc).__name__}: {exc}"
+                            f"Error stopping capture: "
+                            f"{type(exc).__name__}: {exc}"
                         )
             self.capture_stopped.emit()
 
