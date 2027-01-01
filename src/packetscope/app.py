@@ -177,6 +177,8 @@ class PacketScopeWindow(QMainWindow):
             QTableWidget.EditTrigger.NoEditTriggers
         )
         self.table.setAlternatingRowColors(True)
+        # The 'No.' column already numbers the rows.
+        self.table.verticalHeader().setVisible(False)
         self.table.itemSelectionChanged.connect(
             self.show_selected_packet
         )
@@ -311,7 +313,7 @@ class PacketScopeWindow(QMainWindow):
 
         # Application styling
         self.setStyleSheet("""
-            QMainWindow {
+            QMainWindow, QDialog, QMessageBox {
                 background: #20242b;
             }
             QWidget {
@@ -324,6 +326,16 @@ class PacketScopeWindow(QMainWindow):
                 border: 1px solid #3b414b;
                 selection-background-color: #315a85;
                 selection-color: #ffffff;
+            }
+            QTableWidget, QTreeWidget {
+                alternate-background-color: #222731;
+            }
+            QTableCornerButton::section {
+                background: #303640;
+                border: 1px solid #454c57;
+            }
+            QPushButton:disabled {
+                color: #6f7580;
             }
             QComboBox {
                 background-color: #303640;
