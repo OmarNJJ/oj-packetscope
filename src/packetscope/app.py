@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QTabWidget,
     QTableWidget,
     QTableWidgetItem,
+    QHeaderView,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -40,7 +41,8 @@ from .analysis import (
     payload_preview,
 )
 from .anomaly import TrafficAnomalyDetector
-from .capture import load_capture
+from .loader import CaptureLoader
+from .packet_table import PacketTableModel, PacketTableView
 from .live_capture import (
     LiveCaptureWorker,
     available_interfaces,
@@ -58,7 +60,7 @@ class PacketScopeWindow(QMainWindow):
         self.resize(1180, 760)
 
         self.packets: list[Packet] = []
-        self.visible_indices: list[int] = []
+        self.loader: CaptureLoader | None = None
         self.storyline_events: list[dict] = []
         self.live_worker: LiveCaptureWorker | None = None
         self.live_mode = False
@@ -157,16 +159,9 @@ class PacketScopeWindow(QMainWindow):
 
         packet_splitter = QSplitter(Qt.Orientation.Vertical)
 
-        self.table = QTableWidget(0, 7)
-        self.table.setHorizontalHeaderLabels([
-            "No.",
-            "Time",
-            "Source",
-            "Destination",
-            "Protocol",
-            "Length",
-            "Info",
-        ])
+        self.packet_model = PacketTableModel(self)
+        self.table = PacketTableView()
+        self.table.setModel(self.packet_model)
         self.table.setSelectionBehavior(
             QTableWidget.SelectionBehavior.SelectRows
         )
@@ -179,13 +174,12 @@ class PacketScopeWindow(QMainWindow):
         self.table.setAlternatingRowColors(True)
         # The 'No.' column already numbers the rows.
         self.table.verticalHeader().setVisible(False)
-        self.table.itemSelectionChanged.connect(
+        self.table.selectionModel().selectionChanged.connect(
             self.show_selected_packet
         )
         packet_header = self.table.horizontalHeader()
         packet_header.setStretchLastSection(True)
 
-        from PySide6.QtWidgets import QHeaderView
         packet_header.setSectionResizeMode(
             QHeaderView.ResizeMode.Interactive
         )
@@ -320,14 +314,14 @@ class PacketScopeWindow(QMainWindow):
                 color: #e6e6e6;
                 font-size: 10pt;
             }
-            QLineEdit, QTextEdit, QTableWidget, QTreeWidget {
+            QLineEdit, QTextEdit, QTableView, QTreeWidget {
                 background: #171a20;
                 color: #e6e6e6;
                 border: 1px solid #3b414b;
                 selection-background-color: #315a85;
                 selection-color: #ffffff;
             }
-            QTableWidget, QTreeWidget {
+            QTableView, QTreeWidget {
                 alternate-background-color: #222731;
             }
             QTableCornerButton::section {
@@ -385,6 +379,10 @@ class PacketScopeWindow(QMainWindow):
 
         self.setCentralWidget(root)
 
+    @property
+    def visible_indices(self) -> list[int]:
+        return self.packet_model.indices
+
     def refresh_interfaces(self):
         """Refresh the available network interface list."""
         current = self.interface_combo.currentText()
@@ -432,7 +430,6 @@ class PacketScopeWindow(QMainWindow):
         self._history_limit_reached = False
         self._live_capture_error = None
         self.packets = []
-        self.visible_indices = []
         self.storyline_events = []
         self.live_packets_seen = 0
         self._stats_interval_packets = 0
@@ -448,7 +445,7 @@ class PacketScopeWindow(QMainWindow):
         )
         self.live_mode = True
         self.filter_input.clear()
-        self.table.setRowCount(0)
+        self.packet_model.show(self.packets, [])
         self.storyline_table.setRowCount(0)
         self.details.clear()
 
@@ -499,7 +496,7 @@ class PacketScopeWindow(QMainWindow):
             return False
 
         expression = self.filter_input.text().strip()
-        added_rows = 0
+        new_rows = []
 
         for packet in batch:
             if len(self.packets) >= self.max_live_packets:
@@ -548,34 +545,12 @@ class PacketScopeWindow(QMainWindow):
                     self.status.setText(f"Display filter error: {exc}")
                     continue
 
-            self.visible_indices.append(index)
-            row_data = packet_summary(packet, index)
-            row = self.table.rowCount()
-            self.table.insertRow(row)
+            new_rows.append(index)
 
-            values = [
-                row_data["number"],
-                row_data["time"],
-                row_data["source"],
-                row_data["destination"],
-                row_data["protocol"],
-                row_data["length"],
-                row_data["info"],
-            ]
-
-            for column, value in enumerate(values):
-                item = QTableWidgetItem(str(value))
-                if column == 0:
-                    item.setTextAlignment(
-                        Qt.AlignmentFlag.AlignRight
-                        | Qt.AlignmentFlag.AlignVCenter
-                    )
-                self.table.setItem(row, column, item)
-
-            added_rows += 1
-
+        was_empty = not self.visible_indices
+        self.packet_model.append(self.packets, new_rows)
         # Measure columns once; doing it every tick freezes long captures.
-        if added_rows and self.table.rowCount() == added_rows:
+        if new_rows and was_empty:
             self.table.resizeColumnsToContents()
 
         self.status.setText(
@@ -586,9 +561,15 @@ class PacketScopeWindow(QMainWindow):
         )
         return True
 
-    def _add_anomaly_alert(self, alert, packet_number: int):
+    def _add_anomaly_alert(self, alert, packet_number: int, when=None):
         """Add a heuristic alert and its evidence packet to the table."""
-        timestamp = datetime.now().astimezone().strftime("%H:%M:%S")
+        # Live alerts use the clock; file alerts use the packet's own time.
+        if when is None:
+            timestamp = datetime.now().astimezone().strftime("%H:%M:%S")
+        else:
+            timestamp = datetime.fromtimestamp(
+                when, tz=timezone.utc
+            ).strftime("%H:%M:%S")
         record = {
             "time": timestamp,
             "kind": alert.kind,
@@ -651,7 +632,7 @@ class PacketScopeWindow(QMainWindow):
             return
 
         self.table.selectRow(row_index)
-        self.table.scrollToItem(self.table.item(row_index, 0))
+        self.table.scrollTo(self.packet_model.index(row_index, 0))
         self.show_selected_packet()
 
     def update_live_stats(self):
@@ -721,7 +702,12 @@ class PacketScopeWindow(QMainWindow):
                 )
 
     def closeEvent(self, event):
-        """Do not destroy the window while the capture thread is running."""
+        """Do not destroy the window while a background thread is running."""
+        if self.loader is not None and self.loader.isRunning():
+            self.loader.cancel()
+            if not self.loader.wait(3000):
+                event.ignore()
+                return
         worker = self.live_worker
         if worker is not None and worker.isRunning():
             worker.stop_capture()
@@ -742,39 +728,45 @@ class PacketScopeWindow(QMainWindow):
         if not filename:
             return
 
-        try:
-            packets = load_capture(filename)
-        except Exception as exc:
-            QMessageBox.critical(
-                self,
-                "Capture error",
-                f"Could not load capture:\n{exc}",
-            )
-            return
+        self.open_button.setEnabled(False)
+        self.start_live_button.setEnabled(False)
+        self.status.setText(f"Loading {Path(filename).name}...")
+        self.loader = CaptureLoader(filename, parent=self)
+        self.loader.loaded.connect(self.on_capture_loaded)
+        self.loader.failed.connect(self.on_capture_load_failed)
+        self.loader.finished.connect(self.on_loader_finished)
+        self.loader.start()
 
-        self.packets = list(packets)
-        # Alerts from an earlier live session would point at the wrong packets.
-        self.live_mode = False
-        self.anomaly_detector.reset()
-        self.anomaly_alerts.clear()
-        self.anomaly_table.setRowCount(0)
-        self.visible_indices = list(range(len(self.packets)))
-        self.filter_input.clear()
+    def on_loader_finished(self):
+        self.open_button.setEnabled(True)
+        self.start_live_button.setEnabled(True)
 
-        # Build storyline from the original capture so evidence packet
-        # numbers remain stable even when the packet table is filtered.
-        self.storyline_events = build_network_storyline(self.packets)
-
-        self.populate_table(self.visible_indices)
-        self.populate_storyline()
-
-        self.status.setText(
-            f"Loaded {len(self.packets):,} packets from "
-            f"{Path(filename).name}"
+    def on_capture_load_failed(self, message: str):
+        self.status.setText("Could not load capture.")
+        QMessageBox.critical(
+            self, "Capture error", f"Could not load capture:\n{message}"
         )
 
-        if not self.packets:
-            self.details.clear()
+    def on_capture_loaded(self, packets, events, alerts):
+        self.packets = packets
+        self.filter_input.clear()
+        # Alerts from an earlier session would point at the wrong packets.
+        self.live_mode = False
+        self.anomaly_alerts.clear()
+        self.anomaly_table.setRowCount(0)
+        for number, alert in alerts:
+            self._add_anomaly_alert(
+                alert, number, when=float(packets[number - 1].time)
+            )
+
+        # Evidence packet numbers refer to the unfiltered capture.
+        self.storyline_events = events
+        self.populate_table(list(range(len(packets))))
+        self.populate_storyline()
+        self.status.setText(
+            f"Loaded {len(packets):,} packets from "
+            f"{Path(self.loader.path).name}"
+        )
 
     def apply_filter(self):
         expression = self.filter_input.text().strip()
@@ -809,44 +801,8 @@ class PacketScopeWindow(QMainWindow):
         )
 
     def populate_table(self, indices: list[int]):
-        self.visible_indices = list(indices)
-
-        self.table.blockSignals(True)
-        try:
-            self.table.setRowCount(0)
-
-            for index in self.visible_indices:
-                row_data = packet_summary(self.packets[index], index)
-                row = self.table.rowCount()
-                self.table.insertRow(row)
-
-                values = [
-                    row_data["number"],
-                    row_data["time"],
-                    row_data["source"],
-                    row_data["destination"],
-                    row_data["protocol"],
-                    row_data["length"],
-                    row_data["info"],
-                ]
-
-                for column, value in enumerate(values):
-                    item = QTableWidgetItem(str(value))
-
-                    if column == 0:
-                        item.setTextAlignment(
-                            Qt.AlignmentFlag.AlignRight
-                            | Qt.AlignmentFlag.AlignVCenter
-                        )
-
-                    self.table.setItem(row, column, item)
-
-            self.table.resizeColumnsToContents()
-            self.table.clearSelection()
-            self.table.setCurrentCell(-1, -1)
-        finally:
-            self.table.blockSignals(False)
-
+        self.packet_model.show(self.packets, indices)
+        self.table.resizeColumnsToContents()
         self.details.clear()
 
     def populate_storyline(self):
@@ -927,7 +883,7 @@ class PacketScopeWindow(QMainWindow):
             return
 
         self.table.selectRow(row_index)
-        self.table.scrollToItem(self.table.item(row_index, 0))
+        self.table.scrollTo(self.packet_model.index(row_index, 0))
         self.show_selected_packet()
 
     def populate_details_tree(self, detail: str):
@@ -970,7 +926,8 @@ class PacketScopeWindow(QMainWindow):
         self.details.resizeColumnToContents(0)
 
     def show_selected_packet(self, *_):
-        row = self.table.currentRow()
+        current = self.table.currentIndex()
+        row = current.row() if current.isValid() else -1
 
         if row < 0 or row >= len(self.visible_indices):
             self.details.clear()

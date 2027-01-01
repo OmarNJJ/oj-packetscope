@@ -23,6 +23,11 @@ def window():
     application.processEvents()
 
 
+def finish_loading(window):
+    assert window.loader.wait(10000)
+    QApplication.processEvents()
+
+
 class FakeWorker:
     dropped_packets = 0
 
@@ -87,5 +92,40 @@ def test_opening_a_file_clears_old_alerts(window, monkeypatch, tmp_path):
     window.anomaly_alerts.append({"old": True})
     window.anomaly_table.setRowCount(1)
     window.open_capture()
+    finish_loading(window)
     assert window.anomaly_alerts == []
     assert window.anomaly_table.rowCount() == 0
+
+
+def test_opened_file_gets_anomaly_alerts(window, monkeypatch, tmp_path):
+    packets = [IP() / TCP(flags="S", sport=1000 + n) for n in range(40)]
+    for n, packet in enumerate(packets):
+        packet.time = 1000 + n / 100
+    path = tmp_path / "burst.pcap"
+    wrpcap(str(path), packets)
+    monkeypatch.setattr(
+        QFileDialog, "getOpenFileName", lambda *_: (str(path), "")
+    )
+    window.open_capture()
+    assert not window.open_button.isEnabled()
+    finish_loading(window)
+
+    assert window.open_button.isEnabled()
+    assert window.table.rowCount() == 40
+    assert window.anomaly_alerts[0]["kind"] == "tcp_syn_burst"
+    window.anomaly_table.selectRow(0)
+    assert window.table.currentIndex().row() == 0
+    assert window.details.topLevelItemCount() > 0
+
+
+def test_bad_file_reports_error(window, monkeypatch, tmp_path):
+    path = tmp_path / "bad.pcap"
+    path.write_bytes(b"not a capture")
+    errors = []
+    monkeypatch.setattr(
+        QFileDialog, "getOpenFileName", lambda *_: (str(path), "")
+    )
+    monkeypatch.setattr(QMessageBox, "critical", lambda *a: errors.append(a[2]))
+    window.open_capture()
+    finish_loading(window)
+    assert errors and window.open_button.isEnabled()
