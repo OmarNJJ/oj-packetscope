@@ -43,12 +43,12 @@ Explore related DNS and TCP connection events, then navigate to the associated p
 ### Live packet capture
 
 - Select an available network interface before starting a capture, such as `eth0` or `lo`.
-- Capture traffic through `dumpcap`.
+- Capture traffic directly with Scapy's `AsyncSniffer`.
 - Process captured packets as they arrive.
 - Monitor live capture statistics.
 - Investigate captured packets using the application's packet analysis tools.
 
-Live capture requires `dumpcap` to be installed and accessible, along with appropriate operating-system permissions. Interface availability and permission requirements depend on the host operating system and its configuration.
+Live capture needs operating-system permission to open a packet socket. See [Live-capture permissions](#live-capture-permissions).
 
 ### Network Storyline
 
@@ -86,9 +86,11 @@ The goal is to make investigation findings easier to examine and reproduce again
 - Python 3.10 or newer.
 - PySide6.
 - Scapy.
-- `dumpcap` and appropriate capture permissions for live packet capture.
+- Permission to capture packets, for live capture only.
+- On Ubuntu, Debian and Kali, Qt may need system libraries: `sudo apt install libxcb-cursor0 libxkbcommon-x11-0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xkb1`
+- A capture (BPF) filter also needs libpcap: `sudo apt install libpcap0.8`
 
-Offline analysis does not require live-capture privileges. Live capture depends on the availability and configuration of the capture utility and network interfaces.
+Offline analysis does not require live-capture privileges.
 
 ## Quick start
 
@@ -143,22 +145,9 @@ python -m packetscope
 
 ## Live-capture permissions
 
-Live capture requires `dumpcap`, the capture utility provided by Wireshark, and permission to capture on the selected interface.
+PacketScope opens a raw packet socket through Scapy. On Linux a normal user is not allowed to do this, so Start Live reports `PermissionError: [Errno 1] Operation not permitted`.
 
-- **Kali Linux / Debian-based systems:** Install the distribution's supported Wireshark/dumpcap package and follow its documented capture-permission setup.
-- **Other Linux distributions:** Follow the distribution's guidance for granting capture access to the appropriate user or group.
-- **Windows:** Install a supported Wireshark package and its required capture driver, then follow the installation's permission requirements.
-- **macOS:** Install a supported capture utility and configure interface access according to its installation guidance.
-
-Verify that `dumpcap` is available on your system:
-
-```bash
-dumpcap --version
-```
-
-If the command is not found, install the appropriate capture utility before attempting live capture.
-
-**Security guidance:** Prefer the least-privilege capture configuration supported by your operating system. Avoid running the entire desktop application as root or administrator merely to obtain packet-capture access. You can still use PacketScope for offline analysis without live-capture permissions.
+A supported way to capture as a normal user is not available yet. Do not run the whole desktop application as root to work around this. You can capture with a tool your system already permits, save a PCAP or PCAPNG file, and open it in PacketScope.
 
 ## Usage
 
@@ -206,8 +195,11 @@ Supported terms:
 - `ip`
 - `port N`
 - `host ADDRESS`
+- `src ADDRESS`
+- `dst ADDRESS`
+- `net CIDR`
 
-Terms can be joined using `and` or `or`. Parentheses and advanced expressions are not supported. The filter language is a limited subset and is not compatible with the full Wireshark display-filter syntax.
+Terms can be joined using `and` or `or`. Parentheses can be used for grouping, and `and` binds tighter than `or`. The filter language is a limited subset and is not compatible with the full Wireshark display-filter syntax.
 
 Invalid filters display an error rather than silently matching packets.
 

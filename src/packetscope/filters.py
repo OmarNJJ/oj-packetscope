@@ -6,6 +6,7 @@ import ipaddress
 import re
 
 from scapy.layers.dns import DNS
+from scapy.layers.http import HTTPRequest, HTTPResponse
 from scapy.layers.inet import IP, TCP, UDP
 from scapy.layers.inet6 import IPv6
 from scapy.packet import Packet, Raw
@@ -30,7 +31,8 @@ def _metadata(packet: Packet) -> dict:
 
     payload = bytes(packet[Raw].load) if packet.haslayer(Raw) else b""
     lower = payload.lstrip().lower()
-    http = lower.startswith((
+    http = packet.haslayer(HTTPRequest) or packet.haslayer(HTTPResponse)
+    http = http or lower.startswith((
         b"get ", b"post ", b"put ", b"head ", b"delete ",
         b"options ", b"patch ", b"http/1.",
     ))

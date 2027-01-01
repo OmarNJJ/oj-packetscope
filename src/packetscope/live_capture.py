@@ -6,7 +6,7 @@ import threading
 import time
 
 from PySide6.QtCore import QThread, Signal
-from scapy.all import AsyncSniffer, get_if_list
+from scapy.all import AsyncSniffer, conf, get_if_list
 from scapy.packet import Packet
 
 
@@ -16,6 +16,12 @@ MAX_QUEUED_PACKETS = 5000
 def available_interfaces() -> list[str]:
     """Return network interface names available to Scapy."""
     return sorted(get_if_list())
+
+
+def check_capture_access(interface: str, bpf_filter: str = "") -> None:
+    """Raise if a capture socket cannot be opened with these settings."""
+    sock = conf.L2listen(iface=interface, filter=bpf_filter.strip() or None)
+    sock.close()
 
 
 class LiveCaptureWorker(QThread):

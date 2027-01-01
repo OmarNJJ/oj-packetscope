@@ -41,7 +41,11 @@ from .analysis import (
 )
 from .anomaly import TrafficAnomalyDetector
 from .capture import load_capture
-from .live_capture import LiveCaptureWorker, available_interfaces
+from .live_capture import (
+    LiveCaptureWorker,
+    available_interfaces,
+    check_capture_access,
+)
 from .filters import FilterError, matches_filter
 
 
@@ -58,6 +62,7 @@ class PacketScopeWindow(QMainWindow):
         self.storyline_events: list[dict] = []
         self.live_worker: LiveCaptureWorker | None = None
         self.live_mode = False
+        self._history_limit_reached = False
         self._live_capture_error: str | None = None
         self.live_packets_seen = 0
         self.max_live_packets = 100_000
@@ -397,7 +402,22 @@ class PacketScopeWindow(QMainWindow):
             )
             return
 
-        # Start a new capture session without changing offline PCAP loading.
+        # Check first, so a failed start does not discard the loaded packets.
+        try:
+            check_capture_access(interface, self.bpf_input.text())
+        except Exception as exc:
+            message = f"Live capture failed: {type(exc).__name__}: {exc}"
+            self.status.setText(message)
+            if isinstance(exc, PermissionError):
+                message += (
+                    "\n\nYour user is not allowed to capture packets. "
+                    "See 'Live-capture permissions' in the README. "
+                    "Opening PCAP files works without it."
+                )
+            QMessageBox.warning(self, "Cannot start live capture", message)
+            return
+
+        self._history_limit_reached = False
         self._live_capture_error = None
         self.packets = []
         self.visible_indices = []
@@ -431,9 +451,6 @@ class PacketScopeWindow(QMainWindow):
             )
         )
         self.live_worker.capture_error.connect(self.on_live_capture_error)
-        self.live_worker.capture_stopped.connect(
-            self.on_live_capture_stopped
-        )
         self.live_worker.finished.connect(self.on_live_thread_finished)
 
         self.start_live_button.setEnabled(False)
@@ -460,24 +477,21 @@ class PacketScopeWindow(QMainWindow):
         self.status.setText(message)
 
     def drain_live_packets(self):
-        """Process a bounded batch of queued packets on the GUI thread."""
+        """Process one batch of queued packets; return True if any were read."""
         worker = self.live_worker
-        if worker is None:
-            return
+        if worker is None or self._history_limit_reached:
+            return False
 
         batch = worker.drain_packets(1000)
         if not batch:
-            return
+            return False
 
         expression = self.filter_input.text().strip()
         added_rows = 0
 
         for packet in batch:
             if len(self.packets) >= self.max_live_packets:
-                self.status.setText(
-                    f"History limit reached ({self.max_live_packets:,}); "
-                    "stopping capture."
-                )
+                self._history_limit_reached = True
                 worker.stop_capture()
                 break
 
@@ -548,7 +562,8 @@ class PacketScopeWindow(QMainWindow):
 
             added_rows += 1
 
-        if added_rows:
+        # Measure columns once; doing it every tick freezes long captures.
+        if added_rows and self.table.rowCount() == added_rows:
             self.table.resizeColumnsToContents()
 
         self.status.setText(
@@ -557,6 +572,7 @@ class PacketScopeWindow(QMainWindow):
             f"Displayed: {len(self.visible_indices):,} | "
             f"Queue drops: {worker.dropped_packets:,}"
         )
+        return True
 
     def _add_anomaly_alert(self, alert, packet_number: int):
         """Add a heuristic alert and its evidence packet to the table."""
@@ -651,27 +667,11 @@ class PacketScopeWindow(QMainWindow):
         self._stats_interval_bytes = 0
         self._stats_interval_started = now
 
-    def on_live_capture_stopped(self):
-        """Drain packets after sniffing ends and rebuild the storyline."""
-        self.drain_live_packets()
-        self.live_timer.stop()
-        self.stats_timer.stop()
-        self.update_live_stats()
-        self.storyline_events = build_network_storyline(self.packets)
-        self.populate_storyline()
-        queue_drops = (
-            self.live_worker.dropped_packets
-            if self.live_worker is not None
-            else 0
-        )
-        self.status.setText(
-            f"Capture stopped | Stored {len(self.packets):,} packets | "
-            f"Queue drops: {queue_drops:,}"
-        )
-
     def on_live_thread_finished(self):
         """Re-enable controls after the worker has fully exited."""
-        self.drain_live_packets()
+        # Empty the whole queue, not just one batch.
+        while self.drain_live_packets():
+            pass
         self.live_timer.stop()
         self.stats_timer.stop()
         self.update_live_stats()
@@ -701,6 +701,11 @@ class PacketScopeWindow(QMainWindow):
                 self.status.setText(
                     f"Live capture finished | Stored {len(self.packets):,} "
                     f"packets | Queue drops: {queue_drops:,}"
+                )
+            if self._history_limit_reached:
+                self.status.setText(
+                    f"History limit reached ({self.max_live_packets:,}); "
+                    "capture stopped."
                 )
 
     def closeEvent(self, event):
@@ -736,6 +741,11 @@ class PacketScopeWindow(QMainWindow):
             return
 
         self.packets = list(packets)
+        # Alerts from an earlier live session would point at the wrong packets.
+        self.live_mode = False
+        self.anomaly_detector.reset()
+        self.anomaly_alerts.clear()
+        self.anomaly_table.setRowCount(0)
         self.visible_indices = list(range(len(self.packets)))
         self.filter_input.clear()
 
