@@ -10,9 +10,12 @@ from .anomaly import TrafficAnomalyDetector
 from .capture import load_capture
 
 
+MAX_FILE_PACKETS = 100_000
+
+
 class CaptureLoader(QThread):
-    # packets, storyline events, [(packet number, alert), ...]
-    loaded = Signal(object, object, object)
+    # packets, storyline events, [(packet number, alert), ...], truncated
+    loaded = Signal(object, object, object, bool)
     failed = Signal(str)
 
     def __init__(self, path: str, parent=None):
@@ -25,7 +28,14 @@ class CaptureLoader(QThread):
 
     def run(self) -> None:
         try:
-            packets = load_capture(self.path, should_stop=self._cancel.is_set)
+            # Read one extra packet to learn whether the file holds more.
+            packets = load_capture(
+                self.path,
+                max_packets=MAX_FILE_PACKETS + 1,
+                should_stop=self._cancel.is_set,
+            )
+            truncated = len(packets) > MAX_FILE_PACKETS
+            del packets[MAX_FILE_PACKETS:]
             detector = TrafficAnomalyDetector()
             alerts = []
             for number, packet in enumerate(packets, 1):
@@ -38,4 +48,4 @@ class CaptureLoader(QThread):
             self.failed.emit(str(exc))
             return
         if not self._cancel.is_set():
-            self.loaded.emit(packets, events, alerts)
+            self.loaded.emit(packets, events, alerts, truncated)

@@ -61,6 +61,8 @@ class PacketScopeWindow(QMainWindow):
 
         self.packets: list[Packet] = []
         self.loader: CaptureLoader | None = None
+        # Shown with the packet counts while a partial file is on screen.
+        self._partial_note = ""
         self.storyline_events: list[dict] = []
         self.live_worker: LiveCaptureWorker | None = None
         self.live_mode = False
@@ -429,6 +431,7 @@ class PacketScopeWindow(QMainWindow):
 
         self._history_limit_reached = False
         self._live_capture_error = None
+        self._partial_note = ""
         self.packets = []
         self.storyline_events = []
         self.live_packets_seen = 0
@@ -747,7 +750,7 @@ class PacketScopeWindow(QMainWindow):
             self, "Capture error", f"Could not load capture:\n{message}"
         )
 
-    def on_capture_loaded(self, packets, events, alerts):
+    def on_capture_loaded(self, packets, events, alerts, truncated):
         self.packets = packets
         self.filter_input.clear()
         # Alerts from an earlier session would point at the wrong packets.
@@ -767,6 +770,17 @@ class PacketScopeWindow(QMainWindow):
             f"Loaded {len(packets):,} packets from "
             f"{Path(self.loader.path).name}"
         )
+        self._partial_note = ""
+        if truncated:
+            self._partial_note = " | PARTIAL FILE: later packets not loaded"
+            self.status.setText(self.status.text() + self._partial_note)
+            QMessageBox.warning(
+                self,
+                "Capture only partly loaded",
+                f"This file has more than {len(packets):,} packets. Only the "
+                f"first {len(packets):,} were loaded. The table, Storyline, "
+                "anomaly alerts and filters do not cover the rest.",
+            )
 
     def apply_filter(self):
         expression = self.filter_input.text().strip()
@@ -798,6 +812,7 @@ class PacketScopeWindow(QMainWindow):
         self.populate_table(indices)
         self.status.setText(
             f"Showing {len(indices):,} of {len(self.packets):,} packets"
+            f"{self._partial_note}"
         )
 
     def populate_table(self, indices: list[int]):
