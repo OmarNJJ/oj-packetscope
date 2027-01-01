@@ -9,6 +9,7 @@ from scapy.packet import Raw
 from scapy.utils import wrpcap
 
 from packetscope import app as app_module
+from packetscope import loader as loader_module
 from packetscope.analysis import payload_preview
 from packetscope.capture import load_capture
 from packetscope.filters import matches_filter
@@ -129,3 +130,25 @@ def test_bad_file_reports_error(window, monkeypatch, tmp_path):
     window.open_capture()
     finish_loading(window)
     assert errors and window.open_button.isEnabled()
+
+
+@pytest.mark.parametrize("count, partial", [(3, False), (4, True)])
+def test_partial_load_is_reported(
+    window, monkeypatch, tmp_path, count, partial
+):
+    path = tmp_path / "many.pcap"
+    wrpcap(str(path), [IP() / TCP() for _ in range(count)])
+    warnings = []
+    monkeypatch.setattr(loader_module, "MAX_FILE_PACKETS", 3)
+    monkeypatch.setattr(
+        QFileDialog, "getOpenFileName", lambda *_: (str(path), "")
+    )
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a: warnings.append(a))
+    window.open_capture()
+    finish_loading(window)
+
+    assert len(window.packets) == 3
+    assert bool(warnings) is partial
+    assert ("PARTIAL" in window.status.text()) is partial
+    window.apply_filter()
+    assert ("PARTIAL" in window.status.text()) is partial

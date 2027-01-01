@@ -35,6 +35,7 @@ Explore related DNS and TCP connection events, then navigate to the associated p
 ### Offline packet analysis
 
 - Open PCAP and PCAPNG capture files.
+- Only the first 100,000 packets of a file are loaded. PacketScope warns you when a file has more.
 - Browse packets with timestamps, endpoints, protocols, lengths, and summaries.
 - Inspect decoded packet layers.
 - Apply basic display filters to narrow an investigation.
