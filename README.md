@@ -62,7 +62,7 @@ This provides a path from a high-level network event to the underlying packet, r
 
 ### Heuristic anomaly detection
 
-PacketScope includes a lightweight traffic anomaly detector that identifies selected patterns during live capture.
+PacketScope includes a lightweight traffic anomaly detector that identifies selected patterns during live capture and in opened files.
 
 - **Packet-rate spikes:** Identify traffic rates that exceed a threshold relative to the observed baseline.
 - **TCP SYN bursts:** Identify observation windows containing a high number of TCP SYN packets.
