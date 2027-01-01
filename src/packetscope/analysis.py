@@ -189,10 +189,12 @@ def payload_preview(packet: Packet, limit: int = 256) -> str:
     if limit < 0:
         raise ValueError("limit must not be negative")
 
-    if not packet.haslayer(Raw) or limit == 0:
+    # Scapy decodes HTTP into its own layers, so there may be no Raw layer.
+    http = packet.getlayer(HTTPRequest) or packet.getlayer(HTTPResponse)
+    if limit == 0 or (http is None and not packet.haslayer(Raw)):
         return "(No raw payload available.)"
 
-    payload = bytes(packet[Raw].load)
+    payload = bytes(http) if http is not None else bytes(packet[Raw].load)
     preview = payload[:limit]
 
     text = "".join(
