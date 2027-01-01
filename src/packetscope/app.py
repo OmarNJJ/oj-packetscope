@@ -420,9 +420,9 @@ class PacketScopeWindow(QMainWindow):
         except Exception as exc:
             message = f"Live capture failed: {type(exc).__name__}: {exc}"
             self.status.setText(message)
-            if isinstance(exc, PermissionError):
+            if isinstance(exc, (PermissionError, FileNotFoundError)):
                 message += (
-                    "\n\nYour user is not allowed to capture packets. "
+                    "\n\nLive capture needs dumpcap and permission to use it. "
                     "See 'Live-capture permissions' in the README. "
                     "Opening PCAP files works without it."
                 )

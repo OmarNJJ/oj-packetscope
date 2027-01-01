@@ -43,12 +43,12 @@ Explore related DNS and TCP connection events, then navigate to the associated p
 ### Live packet capture
 
 - Select an available network interface before starting a capture, such as `eth0` or `lo`.
-- Capture traffic directly with Scapy's `AsyncSniffer`.
+- Capture traffic with `dumpcap`; Scapy decodes the packets.
 - Process captured packets as they arrive.
 - Monitor live capture statistics.
 - Investigate captured packets using the application's packet analysis tools.
 
-Live capture needs operating-system permission to open a packet socket. See [Live-capture permissions](#live-capture-permissions).
+Live capture needs `dumpcap` and permission to use it. See [Live-capture permissions](#live-capture-permissions).
 
 ### Network Storyline
 
@@ -86,9 +86,8 @@ The goal is to make investigation findings easier to examine and reproduce again
 - Python 3.10 or newer.
 - PySide6.
 - Scapy.
-- Permission to capture packets, for live capture only.
+- `dumpcap` and permission to use it, for live capture only.
 - On Ubuntu, Debian and Kali, Qt may need system libraries: `sudo apt install libxcb-cursor0 libxkbcommon-x11-0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xkb1`
-- A capture (BPF) filter also needs libpcap: `sudo apt install libpcap0.8`
 
 Offline analysis does not require live-capture privileges.
 
@@ -145,9 +144,19 @@ python -m packetscope
 
 ## Live-capture permissions
 
-PacketScope opens a raw packet socket through Scapy. On Linux a normal user is not allowed to do this, so Start Live reports `PermissionError: [Errno 1] Operation not permitted`.
+PacketScope runs as your normal user. It starts `dumpcap`, which has the capture permission, and reads the packets from it. Do not run PacketScope with `sudo`.
 
-A supported way to capture as a normal user is not available yet. Do not run the whole desktop application as root to work around this. You can capture with a tool your system already permits, save a PCAP or PCAPNG file, and open it in PacketScope.
+On Ubuntu, Debian and Kali:
+
+```bash
+sudo apt install wireshark-common
+sudo dpkg-reconfigure wireshark-common   # answer Yes
+sudo usermod -aG wireshark "$USER"
+```
+
+Then log out and back in (or restart) so the new group applies.
+
+Every member of the `wireshark` group can capture all traffic visible to this computer, including other users' traffic. Add only people you trust. To undo it, run `sudo gpasswd -d "$USER" wireshark`.
 
 ## Usage
 

@@ -1,6 +1,9 @@
+import io
+
 import pytest
 from scapy.layers.inet import IP, TCP
 from scapy.layers.l2 import Ether
+from scapy.utils import wrpcap
 
 from packetscope import live_capture
 from packetscope.live_capture import LiveCaptureWorker
@@ -50,203 +53,104 @@ def test_available_interfaces_uses_scapy(monkeypatch):
     assert live_capture.available_interfaces() == ["ens33", "ens37", "lo"]
 
 
-def test_async_sniffer_receives_interface_filter_and_callback(monkeypatch):
-    captured = {}
+class FakeProcess:
+    def __init__(self, output):
+        self.stdout = io.BytesIO(output)
+        self.terminated = False
 
-    class FakeSniffer:
-        def __init__(self, **kwargs):
-            captured.update(kwargs)
-            self.running = False
-            self.exception = None
-            self.thread = None
+    def poll(self):
+        return 0
 
-        def start(self):
-            self.running = True
+    def wait(self, timeout=None):
+        return 0
 
-        def stop(self, join=True):
-            captured["stop_join"] = join
-            self.running = False
+    def terminate(self):
+        self.terminated = True
 
-        def join(self):
-            captured["joined"] = True
 
-    monkeypatch.setattr(live_capture, "AsyncSniffer", FakeSniffer)
+def run_worker(monkeypatch, output, bpf_filter="", stderr=b""):
+    commands = []
 
-    worker = LiveCaptureWorker("lo", bpf_filter="tcp port 443")
-    errors = []
-    started = []
-    stopped = []
-    worker.capture_error.connect(errors.append)
-    worker.capture_started.connect(lambda: started.append(True))
-    worker.capture_stopped.connect(lambda: stopped.append(True))
+    def popen(command, stdout, stderr):
+        commands.append(command)
+        stderr.write(error_text)
+        return FakeProcess(output)
 
-    # End the fake capture immediately after the worker observes startup.
-    original_wait = worker._stop_requested.wait
-
-    def stop_after_start(timeout):
-        worker._sniffer.running = False
-        return original_wait(0)
-
-    monkeypatch.setattr(worker._stop_requested, "wait", stop_after_start)
+    error_text = stderr
+    monkeypatch.setattr(live_capture, "find_dumpcap", lambda: "dumpcap")
+    monkeypatch.setattr(live_capture.subprocess, "Popen", popen)
+    worker = LiveCaptureWorker("lo", bpf_filter)
+    events = {"errors": [], "started": [], "stopped": []}
+    worker.capture_error.connect(events["errors"].append)
+    worker.capture_started.connect(lambda: events["started"].append(True))
+    worker.capture_stopped.connect(lambda: events["stopped"].append(True))
     worker.run()
-
-    assert captured["iface"] == "lo"
-    assert captured["filter"] == "tcp port 443"
-    assert captured["store"] is False
-    assert callable(captured["prn"])
-    assert started == [True]
-    assert stopped == [True]
-    assert errors == []
+    return worker, commands[0], events
 
 
-def test_empty_filter_is_passed_as_none(monkeypatch):
-    captured = {}
+def pcap_bytes(tmp_path):
+    path = tmp_path / "one.pcap"
+    wrpcap(str(path), [Ether() / IP() / TCP(dport=443)])
+    return path.read_bytes()
 
-    class FakeSniffer:
-        def __init__(self, **kwargs):
-            captured.update(kwargs)
-            self.running = False
-            self.exception = None
-            self.thread = None
 
-        def start(self):
-            self.running = True
-
-        def stop(self, join=True):
-            self.running = False
-
-        def join(self):
-            pass
-
-    monkeypatch.setattr(live_capture, "AsyncSniffer", FakeSniffer)
-    worker = LiveCaptureWorker("lo", "   ")
-
-    monkeypatch.setattr(
-        worker._stop_requested, "wait", lambda timeout: (
-            setattr(worker._sniffer, "running", False) or False
-        )
+def test_packets_are_read_from_dumpcap(monkeypatch, tmp_path):
+    worker, command, events = run_worker(
+        monkeypatch, pcap_bytes(tmp_path), "tcp port 443"
     )
-    worker.run()
 
-    assert captured["filter"] is None
+    assert command[:5] == ["dumpcap", "-i", "lo", "-f", "tcp port 443"]
+    assert worker.drain_packets()[0][TCP].dport == 443
+    assert events["started"] == [True]
+    assert events["stopped"] == [True]
+    # dumpcap ending without a stop request is reported.
+    assert "stopped unexpectedly" in events["errors"][0]
 
 
-def test_sniffer_start_failure_reports_error_and_stops(monkeypatch):
-    class FakeSniffer:
-        def __init__(self, **kwargs):
-            pass
+def test_blank_filter_adds_no_filter_argument(monkeypatch, tmp_path):
+    _, command, _ = run_worker(monkeypatch, pcap_bytes(tmp_path), "   ")
 
-        def start(self):
-            raise OSError("simulated capture permission failure")
+    assert "-f" not in command
 
-    monkeypatch.setattr(live_capture, "AsyncSniffer", FakeSniffer)
 
+def test_dumpcap_failure_reports_its_message(monkeypatch):
+    _, _, events = run_worker(
+        monkeypatch, b"", stderr=b"You do not have permission to capture"
+    )
+
+    assert "do not have permission" in events["errors"][0]
+    assert events["started"] == []
+    assert events["stopped"] == [True]
+
+
+def test_stop_before_run_starts_no_process(monkeypatch):
+    monkeypatch.setattr(live_capture, "find_dumpcap", lambda: "dumpcap")
+    monkeypatch.setattr(
+        live_capture.subprocess, "Popen",
+        lambda *a, **k: pytest.fail("dumpcap must not start"),
+    )
     worker = LiveCaptureWorker("lo")
-    errors = []
-    started = []
-    stopped = []
-    worker.capture_error.connect(errors.append)
-    worker.capture_started.connect(lambda: started.append(True))
-    worker.capture_stopped.connect(lambda: stopped.append(True))
-
-    worker.run()
-
-    assert len(errors) == 1
-    assert "simulated capture permission failure" in errors[0]
-    assert stopped == [True]
-    assert started == []
-
-
-def test_sniffer_callback_queues_packet(monkeypatch):
-    captured = {}
-
-    class FakeSniffer:
-        def __init__(self, **kwargs):
-            captured.update(kwargs)
-            self.running = False
-            self.exception = None
-            self.thread = None
-
-        def start(self):
-            self.running = True
-            self.running = False
-
-        def stop(self, join=True):
-            self.running = False
-
-        def join(self):
-            pass
-
-    monkeypatch.setattr(live_capture, "AsyncSniffer", FakeSniffer)
-    worker = LiveCaptureWorker("lo")
-    packet = Ether() / IP() / TCP(dport=443)
-
-    worker._queue_packet(packet)
-    packets = worker.drain_packets()
-
-    assert len(packets) == 1
-    assert packets[0].haslayer(TCP)
-    assert packets[0][TCP].dport == 443
-
-
-def test_stop_capture_stops_active_sniffer():
-    class FakeSniffer:
-        def __init__(self):
-            self.running = True
-            self.stop_called = False
-
-        def stop(self, join=True):
-            self.stop_called = True
-            self.running = False
-
-    worker = LiveCaptureWorker("lo")
-    sniffer = FakeSniffer()
-    with worker._sniffer_lock:
-        worker._sniffer = sniffer
-
     worker.stop_capture()
-
-    assert worker._stop_requested.is_set()
-    assert sniffer.stop_called
-
-
-def test_async_sniffer_thread_failure_reports_error(monkeypatch):
-    class FakeThread:
-        def is_alive(self):
-            return False
-
-    class FakeSniffer:
-        def __init__(self, **kwargs):
-            self.running = False
-            self.exception = None
-            self.thread = FakeThread()
-
-        def start(self):
-            self.running = True
-            self.exception = PermissionError(
-                1, "Operation not permitted"
-            )
-
-        def join(self):
-            pass
-
-        def stop(self, join=True):
-            self.running = False
-
-    monkeypatch.setattr(live_capture, "AsyncSniffer", FakeSniffer)
-
-    worker = LiveCaptureWorker("lo")
-    errors = []
-    started = []
-    stopped = []
-    worker.capture_error.connect(errors.append)
-    worker.capture_started.connect(lambda: started.append(True))
-    worker.capture_stopped.connect(lambda: stopped.append(True))
-
     worker.run()
 
-    assert len(errors) == 1
-    assert "PermissionError" in errors[0]
-    assert "Operation not permitted" in errors[0]
-    assert started == []
-    assert stopped == [True]
+
+def test_missing_and_forbidden_dumpcap_are_distinguished(monkeypatch):
+    monkeypatch.setattr(live_capture.shutil, "which", lambda _: None)
+    monkeypatch.setattr(live_capture.os.path, "exists", lambda _: False)
+    with pytest.raises(FileNotFoundError):
+        live_capture.find_dumpcap()
+
+    monkeypatch.setattr(live_capture.os.path, "exists", lambda _: True)
+    with pytest.raises(PermissionError):
+        live_capture.find_dumpcap()
+
+
+def test_invalid_filter_is_rejected_even_with_exit_zero(monkeypatch):
+    def run(command, **_):
+        text = "Invalid capture filter" if "-d" in command else ""
+        return live_capture.subprocess.CompletedProcess(command, 0, "", text)
+
+    monkeypatch.setattr(live_capture, "find_dumpcap", lambda: "dumpcap")
+    monkeypatch.setattr(live_capture.subprocess, "run", run)
+    with pytest.raises(RuntimeError, match="Invalid capture filter"):
+        live_capture.check_capture_access("lo", "nonsense")
